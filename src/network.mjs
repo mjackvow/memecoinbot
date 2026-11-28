@@ -1,0 +1,45 @@
+import {PublicKey,VersionedTransaction} from '@solana/web3.js';
+import bs58 from 'bs58';
+import {Buffer} from 'buffer';
+export async function api(path,body){
+  const res=await fetch('/api/'+path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(26000),cache:'no-store'});
+  const data=await res.json();
+  if(!res.ok)throw Error(data.error||'Service unavailable.');
+  return data;
+}
+export const rpc=async(op,params)=>(await api('wallet',{op,...params})).result;
+export async function prepare(record){
+  const {bytes}=await api('order',{owner:record.owner,mint:record.mint,amount:record.amount,side:record.side});
+  const tx=VersionedTransaction.deserialize(Buffer.from(bytes,'base64'));
+  if(tx.message.header.numRequiredSignatures!==1||tx.message.staticAccountKeys[0].toBase58()!==record.owner)throw Error('Unexpected transaction signer.');
+  const mint=new PublicKey(record.mint);
+  const info=(await rpc('accounts',{keys:[record.mint]})).value[0];
+  if(!info||!['TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA','TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'].includes(info.owner))throw Error('Token mint unavailable.');
+  const ata=PublicKey.findProgramAddressSync([new PublicKey(record.owner).toBuffer(),new PublicKey(info.owner).toBuffer(),mint.toBuffer()],new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL'))[0].toBase58();
+  const keys=[record.owner,ata];
+  const before=await rpc('accounts',{keys});
+  const simulated=await rpc('simulate',{bytes,keys,slot:before.context.slot});
+  if(simulated.value.err)throw Error('Swap simulation failed. Check balance, token liquidity and current route.');
+  const [payer,token]=simulated.value.accounts||[];
+  const [previous,oldToken]=before.value;
+  if(!payer||!previous||payer.owner!==previous.owner)throw Error('Unexpected SOL account change.');
+  function tokenAmount(account){
+    if(!account)return 0n;
+    const data=Buffer.from(account.data[0],'base64');
+    if(account.owner!==info.owner||data.length<165||!mint.equals(new PublicKey(data.subarray(0,32)))||new PublicKey(data.subarray(32,64)).toBase58()!==record.owner)throw Error('Unexpected token account.');
+    return data.readBigUInt64LE(64);
+  }
+  const delta=tokenAmount(token)-tokenAmount(oldToken);
+  const debit=BigInt(previous.lamports)-BigInt(payer.lamports);
+  if(record.side==='buy'){
+    // Includes 1% slippage, venue fees and up to 0.003 SOL for fees/account creation.
+    if(delta<=0n||debit>BigInt(record.inputUnits)*102n/100n+3000000n)throw Error('Simulated swap exceeds the entry budget or delivers no tokens.');
+  }else if(delta!==-BigInt(record.inputUnits)||debit>=0n)throw Error('Sell simulation disagrees with position size or returns no net SOL.');
+  return tx;
+}
+export async function sign(provider,tx){
+  const before=Buffer.from(tx.message.serialize());
+  const signed=await provider.signTransaction(tx);
+  if(!before.equals(Buffer.from(signed.message.serialize()))||!signed.signatures[0]?.some(b=>b))throw Error('Wallet returned an unexpected transaction.');
+  return {sig:bs58.encode(signed.signatures[0]),hash:tx.message.recentBlockhash,bytes:Buffer.from(signed.serialize()).toString('base64')};
+}
