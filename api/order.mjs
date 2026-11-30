@@ -16,7 +16,7 @@ export default async function handler(req,res){
   const selectedVenue=venue(dex);
   if((selectedVenue==='pump-amm'||(!dex&&side==='sell')) && address.test(poolId)){
     try{
-      const {poolTransaction}=await import('../lib/pumpswap.mjs');
+      const {poolTransaction}=await import('../lib/pumpswap.cjs');
       const bytes=await poolTransaction({poolId,owner,mint,side,amount,solUsd});
       return res.json({bytes,route:'PumpSwap pool',holderCoverage});
     }catch(e){
