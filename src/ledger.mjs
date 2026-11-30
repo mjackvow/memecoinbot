@@ -29,4 +29,28 @@ export function positions(history){
   }
   return [...open.values()];
 }
-export const eligible=p=>p.solPair && /^(pump-fun|pumpfun|pumpswap|pump-swap|pump-fun-amm)$/.test(p.dex)&&p.liquidity>=10000&&Date.now()>=p.created&&Date.now()-p.created<=900000;
+export const eligible=p=>Array.isArray(p.flags)&&!p.flags.length&&Date.now()>=p.created&&Date.now()-p.created<=900000;
+
+export function closedResults(history){
+  const cycles=new Map();
+  let wins=0,closed=0,net=0n;
+  for(const t of history){
+    if(t.state!=='confirmed'||t.solDelta==null)continue;
+    if(t.side==='sell'&&!cycles.has(t.mint))continue;
+    const c=cycles.get(t.mint)||{units:0n,sol:0n};
+    c.units+=(t.side==='buy'?1n:-1n)*BigInt(t.units);
+    c.sol+=BigInt(t.solDelta);
+    if(c.units===0n){closed++;if(c.sol>0n)wins++;net+=c.sol;cycles.delete(t.mint);}
+    else cycles.set(t.mint,c);
+  }
+  return {wins,closed,net};
+}
+
+export function priceExit(settings,cost,net,peak){
+  if(cost<=0n || net<=0n)return null;
+  const {profit,loss,trail}=settings||{};
+  if(profit && net*10000n>=cost*(10000n+BigInt(profit)))return 'Take profit';
+  if(loss && net*10000n<=cost*(10000n-BigInt(loss)))return 'Stop loss';
+  if(trail && net*10000n<=peak*(10000n-BigInt(trail)))return 'Trailing stop';
+  return null;
+}

@@ -4,12 +4,13 @@ import {Buffer} from 'buffer';
 export async function api(path,body){
   const res=await fetch('/api/'+path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(26000),cache:'no-store'});
   const data=await res.json();
-  if(!res.ok)throw Error(data.error||'Service unavailable.');
+  if(!res.ok)throw Object.assign(Error(data.error||'Service unavailable.'),{code:data.code||(res.status>=500?'TEMPORARY':'REQUEST')});
   return data;
 }
 export const rpc=async(op,params)=>(await api('wallet',{op,...params})).result;
 export async function prepare(record){
-  const {bytes}=await api('order',{owner:record.owner,mint:record.mint,amount:record.amount,side:record.side});
+  const {bytes,route,holderCoverage}=await api('order',{owner:record.owner,mint:record.mint,amount:record.amount,side:record.side,poolId:record.id,dex:record.dex,solUsd:record.solUsd});
+  record.route=route;record.holderCoverage=holderCoverage;
   const tx=VersionedTransaction.deserialize(Buffer.from(bytes,'base64'));
   if(tx.message.header.numRequiredSignatures!==1||tx.message.staticAccountKeys[0].toBase58()!==record.owner)throw Error('Unexpected transaction signer.');
   const mint=new PublicKey(record.mint);
@@ -19,7 +20,7 @@ export async function prepare(record){
   const keys=[record.owner,ata];
   const before=await rpc('accounts',{keys});
   const simulated=await rpc('simulate',{bytes,keys,slot:before.context.slot});
-  if(simulated.value.err)throw Error('Swap simulation failed. Check balance, token liquidity and current route.');
+  if(simulated.value.err)throw Object.assign(Error('Swap failed on-chain simulation.'),{code:'PREFLIGHT'});
   const [payer,token]=simulated.value.accounts||[];
   const [previous,oldToken]=before.value;
   if(!payer||!previous||payer.owner!==previous.owner)throw Error('Unexpected SOL account change.');
@@ -35,6 +36,7 @@ export async function prepare(record){
     // Includes 1% slippage, venue fees and up to 0.003 SOL for fees/account creation.
     if(delta<=0n||debit>BigInt(record.inputUnits)*102n/100n+3000000n)throw Error('Simulated swap exceeds the entry budget or delivers no tokens.');
   }else if(delta!==-BigInt(record.inputUnits)||debit>=0n)throw Error('Sell simulation disagrees with position size or returns no net SOL.');
+  if(record.side==='sell')record.expectedNet=(-debit).toString();
   return tx;
 }
 export async function sign(provider,tx){
