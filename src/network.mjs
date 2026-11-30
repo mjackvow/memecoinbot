@@ -3,7 +3,8 @@ import bs58 from 'bs58';
 import {Buffer} from 'buffer';
 export async function api(path,body){
   const res=await fetch('/api/'+path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(26000),cache:'no-store'});
-  const data=await res.json();
+  const data=await res.json().catch(()=>({error:'Service returned an unreadable response.'}));
+  if(res.ok&&data.error)throw Object.assign(Error(data.error),{code:'TEMPORARY'});
   if(!res.ok)throw Object.assign(Error(data.error||'Service unavailable.'),{code:data.code||(res.status>=500?'TEMPORARY':'REQUEST')});
   return data;
 }
