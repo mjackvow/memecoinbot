@@ -14,26 +14,37 @@ function parse(row) {
     change:a.price_change_percentage?.m5 == null ? null : num(a.price_change_percentage.m5)
   };
 }
+let recent,refreshing;
+async function readPools(paths){
+  const results=await Promise.allSettled(paths.map(async path=>{
+    const upstream=await fetch(ROOT+path,{
+      headers:{Accept:'application/json;version=20230203'},signal:AbortSignal.timeout(7000)
+    });
+    if(!upstream.ok)throw Error('Market feed unavailable');
+    const {data}=await upstream.json();
+    return data.map(parse).filter(p=>address.test(p.id)&&address.test(p.mint)&&Number.isFinite(p.created));
+  }));
+  const pages=results.filter(r=>r.status==='fulfilled');
+  if(!pages.length)throw Error('Market feed unavailable');
+  const pools=[...new Map(pages.flatMap(r=>r.value).map(p=>[p.id,p])).values()];
+  await screenPools(pools);
+  return {pools,at:Date.now()};
+}
 export default async function handler(req,res) {
   if (req.method!=='GET') return res.status(405).end();
   const raw=req.query.ids;
   const ids=typeof raw==='string'?raw.split(','):[];
   if (raw!==undefined && (!ids.length || ids.length>3 || ids.some(id=>!address.test(id)))) return res.status(400).json({error:'Invalid pool addresses'});
   try {
-    const paths=ids.length?['pools/multi/'+ids.join(',')]:['new_pools?page=1','new_pools?page=2','new_pools?page=3'];
-    const results=await Promise.allSettled(paths.map(async path=>{
-    const upstream=await fetch(ROOT+path,{
-      headers:{Accept:'application/json;version=20230203'}, signal:AbortSignal.timeout(12000)
-    });
-    if (!upstream.ok) throw Error('Market feed unavailable');
-    const {data}=await upstream.json();
-    return data.map(parse).filter(p=>address.test(p.id)&&address.test(p.mint)&&Number.isFinite(p.created));
-    }));
-    const pages=results.filter(r=>r.status==='fulfilled');
-    if(!pages.length)throw Error('Market feed unavailable');
-    const pools=[...new Map(pages.flatMap(r=>r.value).map(p=>[p.id,p])).values()];
-    await screenPools(pools);
-    res.setHeader('Cache-Control','public, max-age=0, s-maxage=25');
-    return res.status(200).json({pools,at:Date.now()});
+    if(ids.length)return res.json(await readPools(['pools/multi/'+ids.join(',')]));
+    // Share discovery requests between concurrent browser sessions on this instance.
+    if(!recent||Date.now()-recent.at>45000){
+      refreshing??=readPools(['new_pools?page=1','new_pools?page=2','new_pools?page=3'])
+        .then(snapshot=>{recent=snapshot;}).finally(()=>{refreshing=null;});
+      try{await refreshing;}catch(e){if(!recent||Date.now()-recent.at>=60000)throw e;}
+    }
+    const ttl=Math.max(0,45-Math.ceil((Date.now()-recent.at)/1000));
+    res.setHeader('Cache-Control','public,max-age=0,s-maxage='+ttl);
+    return res.json(recent);
   } catch {return res.status(503).json({error:'Market feed temporarily unavailable.'});}
 }

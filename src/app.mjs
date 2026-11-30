@@ -109,7 +109,7 @@ async function trade(a,rows,p,side,manual,checkPrice=false){
     if(!active())return;
     if(['NO_ROUTE','PREFLIGHT','RISK_FLAG'].includes(e.code)){
       if(side==='buy'){
-        skipped.set(p.mint,{until:Date.now()+120000,reason:hint(e)});
+        skipped.set(p.mint,{until:e.code==='RISK_FLAG'?p.created+900000:Date.now()+120000,reason:hint(e)});
         say('Skipped '+p.name+' · '+hint(e)+' Scanning other pairs.');
       }else if(running)defer('Exit pending for '+p.name+' · '+hint(e));
       else say('Exit unavailable for '+p.name+' · '+hint(e)+' Position remains open.');
