@@ -24,6 +24,7 @@ export default async function handler(req,res){
       console.warn('PumpSwap build:',String(e.message).slice(0,160));
     }
   }
+  if(req.body.automatic===true)return res.status(422).json({code:'NO_ROUTE',error:'Direct PumpSwap route unavailable for automatic signing.'});
   try{
     for(const pool of new Set([selectedVenue||'auto','auto'])){
     const response=await fetch('https://pumpportal.fun/api/trade-local',{method:'POST',headers:{'Content-Type':'application/json'},

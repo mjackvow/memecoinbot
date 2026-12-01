@@ -8,3 +8,5 @@ input{width:7rem;padding:5px 9px;background:#101410;color:var(--white);border:1p
 td:nth-child(4){white-space:normal;min-width:105px}
 
 .exit-settings{margin-top:14px;font-size:14px}.exit-settings summary{cursor:pointer}.exit-settings p{margin:8px 0;color:var(--dim)}
+
+.execution{margin:16px 0;border:1px solid var(--line);border-radius:14px;background:var(--panel);padding:18px 24px}.execution-head,.address-line,.wallet-tools{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.execution-head small{margin-bottom:4px}.execution p{margin:14px 0;color:var(--dim)}.address-line,.wallet-tools{justify-content:flex-start;margin:12px 0}.address-line code{overflow-wrap:anywhere}.wallet-tools{margin-bottom:0}#vault input{width:100%;margin:8px 0}#vault details{margin:15px 0}.execution label{font-size:14px}#entryLimit{width:5rem}

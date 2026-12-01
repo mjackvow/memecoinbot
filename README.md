@@ -1,6 +1,6 @@
 # Poolscope
 
-A Phantom-connected Solana mainnet trading terminal. Connect a wallet, choose a SOL entry amount and exit delay, and select **Start live bot**. Connect alone only loads the wallet balance. Each order needs a Phantom signature.
+A Phantom-connected Solana mainnet trading terminal. Connect a wallet, choose a SOL entry amount and exit delay, and select **Start live bot**. Connect alone only loads the wallet balance. Phantom mode requests a wallet signature per swap. Automatic mode uses a separately funded trading wallet.
 
 The scanner checks the first three GeckoTerminal pool pages every 30 seconds. It considers wrapped-SOL Pump.fun and PumpSwap pairs up to 15 minutes old with at least $10,000 reported liquidity. Entries require at least three distinct buyers and two sellers in five minutes. The scanner flags a 25% decline or 100% rise, active mint or freeze authorities, and unreviewed token extensions. Missing mint data blocks entry. Candidates passing these checks are ranked by two-sided participation and liquidity. The thresholds are heuristics. They do not measure future profitability or rule out a liquidity pull. Venue data can lag. One bot position is held at a time. The trade tape displays recent on-chain trades for the selected pool.
 
@@ -13,6 +13,14 @@ An unroutable or failed-simulation buy is skipped for two minutes. An unavailabl
 The sell timer starts after receipt of the confirmed buy and defaults to five seconds. A sell requests only the confirmed increase in that mint's balance. Phantom approval, routing, browser scheduling and chain confirmation affect execution. Keep the tab open. Pause stops further requests. An already broadcast transaction can still land. Positions also has a manual sell control.
 
 The browser records the signed transaction ID before broadcasting, reconciles pending signatures against mainnet and derives fills from confirmed transaction metadata. Reconnect the same account and browser to recover the local journal. Reload starts paused. My trades shows swaps submitted through this app on this device. Clearing browser data removes that journal. Open positions remain in the wallet.
+
+## Automatic trading
+
+Connect Phantom, choose **Set up automatic trading**, then create a trading wallet with a new password. Save the downloaded encrypted backup. Send only the SOL you want this wallet to control to its displayed address using Phantom. The automatic balance check reserves 0.008 SOL beyond the entry amount for fees and temporary account rent. Choose the size, delay and maximum buy attempts, then click **Start automatic trading**. Each run holds one position at a time and finishes its final exit before stopping at the buy limit. The scanner can remain idle if every candidate is filtered.
+
+The browser signs direct PumpSwap orders after checking the program instructions, pool, both mints, payer, associated accounts, input amount, setup transfers, fee limits and simulation. Automatic mode skips opaque external router transactions. Each signed swap is recorded before broadcast. While running, the bot can resend identical signed bytes for an unseen pending swap. It waits for confirmed receipts before changing positions. Opening a second run for the same wallet in another tab is blocked.
+
+Keep the tab open and the computer awake. Refreshing, disconnecting or changing accounts pauses execution. Unlock the same wallet and start again to resume. Pause to stop new requests. **Return available SOL to Phantom** transfers spendable SOL back to the connected parent address after pending transactions settle. Account rent and unsold tokens remain in their on-chain accounts. Save the encrypted backup and password before clearing browser data. A backup restores signing access; the browser trade journal is separate.
 
 ## Development
 

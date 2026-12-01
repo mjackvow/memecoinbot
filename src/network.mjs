@@ -1,4 +1,5 @@
 import {PublicKey,VersionedTransaction} from '@solana/web3.js';
+import {validateAutoSwap} from './auto-policy.mjs';
 import bs58 from 'bs58';
 import {Buffer} from 'buffer';
 export async function api(path,body){
@@ -10,13 +11,14 @@ export async function api(path,body){
 }
 export const rpc=async(op,params)=>(await api('wallet',{op,...params})).result;
 export async function prepare(record){
-  const {bytes,route,holderCoverage}=await api('order',{owner:record.owner,mint:record.mint,amount:record.amount,side:record.side,poolId:record.id,dex:record.dex,solUsd:record.solUsd});
+  const {bytes,route,holderCoverage}=await api('order',{owner:record.owner,mint:record.mint,amount:record.amount,side:record.side,poolId:record.id,dex:record.dex,solUsd:record.solUsd,automatic:record.automatic===true});
   record.route=route;record.holderCoverage=holderCoverage;
   const tx=VersionedTransaction.deserialize(Buffer.from(bytes,'base64'));
   if(tx.message.header.numRequiredSignatures!==1||tx.message.staticAccountKeys[0].toBase58()!==record.owner)throw Error('Unexpected transaction signer.');
   const mint=new PublicKey(record.mint);
   const info=(await rpc('accounts',{keys:[record.mint]})).value[0];
   if(!info||!['TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA','TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'].includes(info.owner))throw Error('Token mint unavailable.');
+  if(record.automatic)validateAutoSwap(tx,record,info.owner);
   const ata=PublicKey.findProgramAddressSync([new PublicKey(record.owner).toBuffer(),new PublicKey(info.owner).toBuffer(),mint.toBuffer()],new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL'))[0].toBase58();
   const keys=[record.owner,ata];
   const before=await rpc('accounts',{keys});
@@ -34,8 +36,8 @@ export async function prepare(record){
   const delta=tokenAmount(token)-tokenAmount(oldToken);
   const debit=BigInt(previous.lamports)-BigInt(payer.lamports);
   if(record.side==='buy'){
-    // Includes 1% slippage, venue fees and up to 0.003 SOL for fees/account creation.
-    if(delta<=0n||debit>BigInt(record.inputUnits)*102n/100n+3000000n)throw Error('Simulated swap exceeds the entry budget or delivers no tokens.');
+    // Includes 1% slippage, venue fees and capped fees and new account rent (including first-use direct pool accounts).
+    if(delta<=0n||debit>BigInt(record.inputUnits)*102n/100n+(record.automatic?6000000n:3000000n))throw Error('Simulated swap exceeds the entry budget or delivers no tokens.');
   }else if(delta!==-BigInt(record.inputUnits)||debit>=0n)throw Error('Sell simulation disagrees with position size or returns no net SOL.');
   if(record.side==='sell')record.expectedNet=(-debit).toString();
   return tx;
