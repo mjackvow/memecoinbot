@@ -6,6 +6,19 @@ import {radar} from './radar.mjs';
 const $=id=>document.getElementById(id);
 const clock=t=>new Date(t).toLocaleTimeString();
 const money=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
+const holdKey='poolscope:holding-time-seconds';
+const validHoldingTime=seconds=>Number.isInteger(seconds)&&seconds>=1&&seconds<=300;
+function rememberHoldingTime(seconds){
+  try{localStorage.setItem(holdKey,String(seconds));}catch{/* Preference storage can be disabled. */}
+}
+try{
+  const saved=Number(localStorage.getItem(holdKey));
+  if(validHoldingTime(saved))$('delay').value=String(saved);
+}catch{/* Use the HTML default. */}
+$('delay').addEventListener('change',()=>{
+  const seconds=Number($('delay').value);
+  if(validHoldingTime(seconds))rememberHoldingTime(seconds);
+});
 const key=a=>'poolscope:mainnet:v1:'+a;
 const load=a=>a?JSON.parse(localStorage.getItem(key(a))||'[]'):[];
 let owner='',wallet=null,generation=0,running=false,busy=false,history=[],balance=null;
@@ -21,7 +34,7 @@ function defer(message){
 }
 const say=t=>{$('message').textContent=t;};
 const hint=e=>String(e?.message||e).slice(0,280);
-let parentAddress='',releaseRun=null,runId='',maxBuys=0,starting=false;
+let parentAddress='',releaseRun=null,runId='',maxBuys=0,starting=false,withdrawing=false;
 const controls=walletControls({
   parent:()=>parentAddress,
   canSwitch:()=>!running&&!busy&&!starting,
@@ -31,7 +44,7 @@ const controls=walletControls({
   }
 });
 function stop(){running=false;generation++;releaseRun?.();releaseRun=null;render();}
-function setParent(addr){controls.reset();parentAddress=addr;account(addr);}
+function setParent(addr){if($('withdrawDialog').open)$('withdrawDialog').close();controls.reset();parentAddress=addr;account(addr);}
 function autoVenue(p){return ['pumpswap','pump-swap','pump-fun-amm'].includes(p.dex);}
 
 function account(a){
@@ -61,10 +74,12 @@ function chooser(){
 $('close').onclick=()=>$('dialog').close();
 $('wallet').onclick=async()=>{if(!owner)return chooser();const p=wallet;detach();try{await p?.disconnect();}catch{}};
 $('run').onclick=async()=>{
+  if(starting||withdrawing)return;
   if(running){stop();say('Paused. Pending transactions continue to be tracked.');return;}
   if(!owner)return chooser();
   try{entryAmount=$('amount').value.trim();buyUnits(entryAmount);exitDelay=Number($('delay').value);
-    if(!Number.isInteger(exitDelay)||exitDelay<1||exitDelay>300)throw Error('Choose an exit delay from 1 to 300 seconds.');
+    if(!validHoldingTime(exitDelay))throw Error('Choose a holding time from 1 to 300 seconds.');
+    rememberHoldingTime(exitDelay);
     protection={};
     for(const id of ['profit','loss','trail']){
       if(!$(id).value && !$(id).validity.badInput)continue;
@@ -133,7 +148,7 @@ async function reconcile(a,rows,r){
         if(failures>=3){stop();say('Three sells failed on-chain. Position remains open. Inspect the signatures before restarting.');}
         else defer('Sell failed on-chain. Position remains open.');
       }
-    }else say(r.side==='buy'?'Buy confirmed. Exit timer started.':r.side==='return'?'Available SOL returned to Phantom.':'Sell confirmed.');
+    }else say(r.side==='buy'?'Buy confirmed. Exit timer started.':r.side==='return'?'Withdrawal to Phantom confirmed.':'Sell confirmed.');
   }
   const tx=await rpc('tx',{signature:r.sig});
   if(tx){finish(receipt(tx,r));return;}
@@ -241,13 +256,13 @@ function render(){
   $('setupAuto').disabled=!parentAddress||running||busy||starting;
   $('entryLimit').disabled=running||starting;
   $('returnFunds').disabled=!controls.signer||running||starting||busy||history.some(t=>t.state==='pending');
-  $('run').disabled=starting;
+  $('run').disabled=starting||withdrawing;
   $('wallet').textContent=parentAddress?parentAddress.slice(0,4)+'…'+parentAddress.slice(-4)+' · Disconnect':'Connect wallet';
   $('cash').firstChild.textContent=balance===null?'— ':decimal(balance,9)+' ';
   const held=positions(history);
   $('count').textContent=held.length;$('pl').textContent=history.filter(t=>t.state==='confirmed'&&t.side!=='return').length;
   $('run').textContent=running?'Pause bot':controls.signer?'Start automatic trading':'Start live bot';$('botState').textContent=running?(busy?'Working':'Running'):'Idle';
-  $('amount').disabled=running;$('delay').disabled=running;for(const id of ['profit','loss','trail'])$(id).disabled=running;
+  $('amount').disabled=running;$('delay').disabled=running||starting;for(const id of ['profit','loss','trail'])$(id).disabled=running;
   document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('aria-pressed',String(view===b.dataset.view)));
   const cols={feed:['Pool','Liquidity','5m change','5m volume','Market cap','Candidate screen','Activity'],market:[market?.name||'Pool','Size (USD)','Time','Transaction'],positions:['Token','Purchased balance','Exit','Action'],ledger:['Token','Side','Status','Wallet SOL change','Reason','Time','Transaction']}[view];
   const head=el('tr','');head.append(...cols.map(c=>el('th',c)));$('cols').replaceChildren(head);
@@ -273,26 +288,54 @@ function render(){
   if(!body.children.length){const td=el('td',view==='market'?tapeLabel||'Select a pool to see recent trades.':view==='feed'?'Waiting for market data.':!owner?'Connect Phantom to see your trading session.':view==='ledger'?'No swaps submitted from this browser.':'No open bot positions.','empty');td.colSpan=cols.length;const tr=el('tr','');tr.append(td);body.append(tr);}
   radar(feed);
 }
-$('returnFunds').onclick=async()=>{
+$('returnFunds').onclick=()=>{
+  if(!controls.signer||!parentAddress||running||busy||starting||withdrawing)return;
+  $('withdrawForm').reset();
+  $('withdrawDestination').textContent=parentAddress;
+  $('withdrawDialog').showModal();
+};
+$('closeWithdraw').onclick=()=>$('withdrawDialog').close();
+$('withdrawForm').onsubmit=async e=>{
+  e.preventDefault();
+  const amountSol=e.submitter?.value==='max'?undefined:$('withdrawAmount').value.trim();
+  $('withdrawDialog').close();
   const a=owner,signer=controls.signer,parent=parentAddress,g=generation;
-  if(!signer||running||busy||starting)return;
-  busy=true;render();
+  const active=()=>g===generation&&owner===a&&controls.signer===signer&&
+    signer?.publicKey.toString()===a&&parentAddress===parent&&wallet?.publicKey?.toString()===parent&&!running&&!starting;
+  if(!parent||!active()||busy||withdrawing)return;
+  if(!navigator.locks){say('Use a browser supporting wallet-session locks.');return;}
+  busy=true;withdrawing=true;render();
+  say('Checking the withdrawal amount and network fee…');
   try{
     await navigator.locks.request(key(a)+':run',{ifAvailable:true},async lease=>{
       if(!lease)throw Error('Pause the trading wallet in its active tab first.');
       await navigator.locks.request(key(a),async()=>{
+        if(!active())return;
         const rows=load(a);
-        if(rows.some(t=>t.state==='pending'))throw Error('Wait for the pending transaction before returning SOL.');
-        const {tx,amount}=await sweepTransaction(rpc,a,parent);
-        if(g!==generation||a!==owner)return;
-        if(!window.confirm('Return '+decimal(amount,9)+' SOL to your Phantom address '+parent+'?'+(positions(rows).length?' Tokens remain in the trading wallet. You will need SOL for fees to sell them later.':'')))return;
-        const signed=await sign(signer,tx);if(g!==generation||a!==owner)return;
-        rows.push({side:'return',owner:a,amount:decimal(amount,9),sig:signed.sig,hash:signed.hash,time:Date.now(),state:'pending'});
-        save(a,rows);await rpc('submit',{bytes:signed.bytes});say('Return submitted. Waiting for confirmation.');
+        if(rows.some(t=>t.state==='pending'))throw Error('Wait for the pending transaction before withdrawing SOL.');
+        const {tx,amount,fee}=await sweepTransaction(rpc,a,parent,amountSol);
+        if(!active())return;
+        const amountText=decimal(amount,9);
+        const warning=positions(rows).length?'\n\nTokens stay in the trading wallet. Keep enough SOL there to cover fees for future sells.':'';
+        if(!window.confirm('Withdraw '+amountText+' SOL to your Phantom address?\n'+parent+
+          '\nNetwork fee: '+decimal(fee,9)+' SOL'+warning)){
+          say('Withdrawal canceled. Nothing sent.');return;
+        }
+        if(!active())return;
+        const signed=await sign(signer,tx);if(!active())return;
+        rows.push({side:'return',owner:a,amount:amountText,sig:signed.sig,hash:signed.hash,time:Date.now(),state:'pending'});
+        save(a,rows);
+        try{
+          const sig=await rpc('submit',{bytes:signed.bytes});
+          if(sig!==signed.sig)throw Error('Submission signature did not match.');
+          if(owner===a)say('Withdrawal submitted. Waiting for confirmation.');
+        }catch{
+          if(owner===a)say('Withdrawal submission is unconfirmed. Tracking the signature in My trades.');
+        }
       });
     });
   }catch(e){if(owner===a)say(hint(e));}
-  finally{busy=false;render();}
+  finally{busy=false;withdrawing=false;render();}
 };
 new ResizeObserver(()=>radar(feed)).observe($('radar'));
 render();poll();setInterval(poll,30000);setInterval(refreshBalance,15000);

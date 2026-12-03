@@ -60,14 +60,28 @@ export function downloadBackup(file){
   const a=document.createElement('a');a.href=url;a.download='poolscope-'+file.address.slice(0,8)+'.json';a.click();
   setTimeout(()=>URL.revokeObjectURL(url),3000);
 }
-export async function sweepTransaction(rpc,from,to){
+function withdrawalLamports(value){
+  const match=typeof value==='string'&&/^(\d{1,10})(?:\.(\d{1,9}))?$/.exec(value.trim());
+  if(!match)throw Error('Enter a positive SOL amount with up to 9 decimal places.');
+  const lamports=BigInt(match[1])*1000000000n+BigInt((match[2]||'').padEnd(9,'0'));
+  if(lamports===0n)throw Error('Enter a positive SOL withdrawal amount.');
+  if(lamports>BigInt(Number.MAX_SAFE_INTEGER))throw Error('Withdrawal amount is too large.');
+  return lamports;
+}
+export async function sweepTransaction(rpc,from,to,amountSol){
   const payer=new PublicKey(from),recipient=new PublicKey(to);
+  if(payer.equals(recipient))throw Error('The Phantom and trading wallet addresses must be different.');
+  const requested=amountSol===undefined?null:withdrawalLamports(amountSol);
   const {value:{blockhash}}=await rpc('blockhash',{});
   const message=amount=>new TransactionMessage({payerKey:payer,recentBlockhash:blockhash,
     instructions:[SystemProgram.transfer({fromPubkey:payer,toPubkey:recipient,lamports:amount})]}).compileToV0Message();
-  const {value:fee}=await rpc('fee',{message:b64(message(1n).serialize())});
-  const {value:balance}=await rpc('balance',{address:from});
-  if(!Number.isSafeInteger(fee)||fee<=0||!Number.isSafeInteger(balance)||balance<=fee)throw Error('Insufficient SOL to return after the network fee.');
-  const amount=BigInt(balance)-BigInt(fee);
-  return {tx:new VersionedTransaction(message(amount)),amount};
+  const {value:feeQuote}=await rpc('fee',{message:b64(message(requested??1n).serialize())});
+  if(!Number.isSafeInteger(feeQuote)||feeQuote<=0)throw Error('Could not estimate the network fee. Try again.');
+  const {value:balance}=await rpc('balance',{address:payer.toBase58()});
+  if(!Number.isSafeInteger(balance)||balance<0)throw Error('Could not verify the trading wallet balance. Try again.');
+  const fee=BigInt(feeQuote),available=BigInt(balance)-fee;
+  if(available<=0n)throw Error('Insufficient SOL to withdraw after the network fee.');
+  if(requested!==null&&requested>available)throw Error('That amount plus the network fee exceeds the trading wallet balance.');
+  const amount=requested??available;
+  return {tx:new VersionedTransaction(message(amount)),amount,fee};
 }
