@@ -10,9 +10,11 @@ The buy check also consults indexed honeypot and concentration data when availab
 
 An unroutable or failed-simulation buy is skipped for two minutes. An unavailable sell remains open, with bounded retry intervals while the bot is running. The My trades view counts completed cycles with positive wallet SOL change, including swap fees and account rent.
 
-The sell timer starts after receipt of the confirmed buy and defaults to 20 seconds. Set **Holding time (seconds)** from 1 to 300 before starting a run. This browser remembers the setting; open positions keep the delay recorded at purchase. A sell requests only the confirmed increase in that mint's balance. Phantom approval, routing, browser scheduling and chain confirmation affect execution. Keep the tab open. Pause stops further requests. An already broadcast transaction can still land. Positions also has a manual sell control.
+The sell timer starts after receipt of the confirmed buy and defaults to 30 seconds. The browser remembers your holding time for new positions. Open positions keep the delay recorded at purchase. A sell requests only the confirmed increase in that mint's balance. Phantom approval, routing, browser scheduling and chain confirmation affect execution. Keep the tab open. Pause stops further requests. An already broadcast transaction can still land. Positions also has a manual sell control.
 
 The browser records the signed transaction ID before broadcasting, reconciles pending signatures against mainnet and derives fills from confirmed transaction metadata. Reconnect the same account and browser to recover the local journal. Reload starts paused. My trades shows swaps submitted through this app on this device. Clearing browser data removes that journal. Open positions remain in the wallet.
+
+**Withdraw SOL** sends a specified amount from the active wallet to a Solana mainnet address. Pause the bot and let any pending transaction settle, then enter the address and amount and review the network fee. Phantom prompts for approval when it is the active wallet. The withdrawal status and transaction link appear under **My trades**.
 
 ## Automatic trading
 
@@ -20,7 +22,7 @@ Connect Phantom, choose **Set up automatic trading**, then create a trading wall
 
 The browser signs direct PumpSwap orders after checking the program instructions, pool, both mints, payer, associated accounts, input amount, setup transfers, fee limits and simulation. Automatic mode skips opaque external router transactions. Each signed swap is recorded before broadcast. While running, the bot can resend identical signed bytes for an unseen pending swap. It waits for confirmed receipts before changing positions. Opening a second run for the same wallet in another tab is blocked.
 
-Keep the tab open and the computer awake. Refreshing, disconnecting or changing accounts pauses execution. Unlock the same wallet and start again to resume. Pause to stop new requests. **Withdraw SOL to Phantom** lets you choose an exact amount or the maximum after network fees. Pause the bot and let pending transactions settle, then review the destination, amount and fee before confirming. The destination is the connected Phantom account that owns the trading wallet session. Account rent and unsold tokens remain in their on-chain accounts. Save the encrypted backup and password before clearing browser data. A backup restores signing access; the browser trade journal is separate.
+Keep the tab open and the computer awake. Refreshing, disconnecting or changing accounts pauses execution. Unlock the same wallet and start again to resume. Pause to stop new requests. **Return available SOL to Phantom** transfers spendable SOL back to the connected parent address after pending transactions settle. Account rent and unsold tokens remain in their on-chain accounts. Save the encrypted backup and password before clearing browser data. A backup restores signing access; the browser trade journal is separate.
 
 ## Development
 

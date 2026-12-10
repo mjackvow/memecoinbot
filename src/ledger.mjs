@@ -9,11 +9,12 @@ export function buyUnits(amount){
   if(units<1n)throw Error('Enter an amount above zero.');
   return units;
 }
+export const isWithdrawal=record=>record.side==='return'||record.side==='withdraw';
 export function receipt(tx,record){
   if(tx.transaction.signatures[0]!==record.sig || tx.transaction.message.accountKeys[0].pubkey!==record.owner)throw Error('Unexpected transaction receipt.');
   if(!tx.meta)throw Error('Transaction details pending.');
   if(tx.meta.err)return {state:'failed'};
-  if(record.side==='return')return {state:'confirmed',solDelta:String(BigInt(tx.meta.postBalances[0])-BigInt(tx.meta.preBalances[0])),confirmedAt:Date.now()};
+  if(isWithdrawal(record))return {state:'confirmed',solDelta:String(BigInt(tx.meta.postBalances[0])-BigInt(tx.meta.preBalances[0])),confirmedAt:Date.now()};
   const forOwner=b=>b.owner===record.owner&&b.mint===record.mint;
   const pre=tx.meta.preTokenBalances.filter(forOwner),post=tx.meta.postTokenBalances.filter(forOwner);
   const sum=rows=>rows.reduce((n,b)=>n+BigInt(b.uiTokenAmount.amount),0n);
@@ -23,7 +24,7 @@ export function receipt(tx,record){
 }
 export function positions(history){
   const open=new Map();
-  for(const r of history.filter(t=>t.state==='confirmed'&&t.side!=='return')){
+  for(const r of history.filter(t=>t.state==='confirmed'&&!isWithdrawal(t))){
     const held=open.get(r.mint);
     if(r.side==='buy')open.set(r.mint,{...r,units:(BigInt(held?.units||0)+BigInt(r.units)).toString()});
     else if(held){const left=BigInt(held.units)-BigInt(r.units);if(left<=0n)open.delete(r.mint);else held.units=left.toString();}
@@ -36,7 +37,7 @@ export function closedResults(history){
   const cycles=new Map();
   let wins=0,closed=0,net=0n;
   for(const t of history){
-    if(t.side==='return'||t.state!=='confirmed'||t.solDelta==null)continue;
+    if(isWithdrawal(t)||t.state!=='confirmed'||t.solDelta==null)continue;
     if(t.side==='sell'&&!cycles.has(t.mint))continue;
     const c=cycles.get(t.mint)||{units:0n,sol:0n};
     c.units+=(t.side==='buy'?1n:-1n)*BigInt(t.units);
