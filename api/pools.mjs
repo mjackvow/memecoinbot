@@ -39,7 +39,8 @@ export default async function handler(req,res) {
     if(ids.length)return res.json(await readPools(['pools/multi/'+ids.join(',')]));
     // Share discovery requests between concurrent browser sessions on this instance.
     if(!recent||Date.now()-recent.at>45000){
-      refreshing??=readPools(['new_pools?page=1','new_pools?page=2','new_pools?page=3'])
+      refreshing??=readPools(['new_pools?page=1','new_pools?page=2','new_pools?page=3',
+        'dexes/pumpswap/pools?page=1','dexes/pumpswap/pools?page=2'])
         .then(snapshot=>{recent=snapshot;}).finally(()=>{refreshing=null;});
       try{await refreshing;}catch(e){if(!recent||Date.now()-recent.at>=60000)throw e;}
     }

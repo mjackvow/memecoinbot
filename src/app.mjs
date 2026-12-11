@@ -238,9 +238,22 @@ async function tick(manualMint=null){
     if(controls.signer&&rows.filter(r=>r.side==='buy'&&r.runId===runId).length>=maxBuys){
       stop();say('Run complete. Buy limit reached and positions closed.');return;
     }
-    if(Date.now()-feedAt>60000)return;
+    if(Date.now()-feedAt>60000){say('Waiting for a fresh market feed. Refreshing pool discovery…');return;}
     const next=feed.find(p=>eligible(p)&&(!controls.signer||autoVenue(p))&&!(skipped.get(p.mint)?.until>Date.now())&&!rows.some(r=>r.mint===p.mint));
     if(next)await trade(a,rows,next,'buy',false);
+    else{
+      const supported=feed.filter(p=>!controls.signer||autoVenue(p));
+      const reasons=new Map();
+      for(const p of supported){
+        const reasonsForPool=p.flags?.length?p.flags:
+          !eligible(p)?['Outside launch window']:
+          skipped.get(p.mint)?.until>Date.now()?['Route retry cooldown']:
+          rows.some(r=>r.mint===p.mint)?['Already attempted in this wallet journal']:[];
+        for(const reason of reasonsForPool)reasons.set(reason,(reasons.get(reason)||0)+1);
+      }
+      const summary=[...reasons].sort((a,b)=>b[1]-a[1]).slice(0,3).map(([reason,count])=>reason+' ('+count+')').join(' · ');
+      say('Scanning · '+supported.length+' supported pools · '+(summary||'Waiting for eligible market data')+'. Next feed refresh within 30 seconds.');
+    }
   });}
   catch(e){if(a===owner&&generation===g){
     if(e.code==='TEMPORARY'||e.name==='TimeoutError'||e.name==='TypeError'&&/fetch/i.test(e.message))
