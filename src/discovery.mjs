@@ -1,11 +1,12 @@
 import {ammProgram,pumpProgram} from '../lib/launch.mjs';
 
-const endpoint='wss://solana-rpc.publicnode.com';
+const endpoints=['wss://api.mainnet-beta.solana.com','wss://solana-rpc.publicnode.com'];
 const priorityInstruction=/^Program log: Instruction: (CreatePool|Migrate|MigrateV2)$/;
 const launchInstruction=/^Program log: Instruction: (Create|CreateV2)$/;
+const launchNotification=/"Program log: Instruction: (CreatePool|Create|CreateV2|Migrate|MigrateV2)"/;
 
 export function watchLaunches(resolve,onEvents,onStatus){
-  let retry=1000,verifying=null;
+  let retry=1000,verifying=null,provider=0;
   const pending=new Map();
   const seen=new Map();
 
@@ -27,7 +28,7 @@ export function watchLaunches(resolve,onEvents,onStatus){
 
   function connect(){
     onStatus('Connecting');
-    const socket=new WebSocket(endpoint);
+    const socket=new WebSocket(endpoints[provider]);
     let lastMessage=Date.now();
     const watchdog=setInterval(()=>{if(Date.now()-lastMessage>25000)socket.close();},5000);
     const ids=new Set([1,2]);
@@ -38,9 +39,10 @@ export function watchLaunches(resolve,onEvents,onStatus){
       });
     };
     socket.onmessage=({data})=>{
+      lastMessage=Date.now();
+      if(typeof data==='string'&&data.includes('"logsNotification"')&&!launchNotification.test(data))return;
       let msg;
       try{msg=JSON.parse(data);}catch{return;}
-      lastMessage=Date.now();
       if(ids.has(msg.id)){
         if(msg.error){socket.close();return;}
         ids.delete(msg.id);
@@ -66,6 +68,7 @@ export function watchLaunches(resolve,onEvents,onStatus){
     socket.onclose=()=>{
       clearInterval(watchdog);
       onStatus('Reconnecting');
+      provider=(provider+1)%endpoints.length;
       setTimeout(connect,retry);
       retry=Math.min(retry*2,30000);
     };
