@@ -203,7 +203,7 @@ async function refreshLaunchPools(){
     const data=await api('pools?ids='+ids.join(','));
     for(const p of data.pools){
       if(!ids.includes(p.id))continue;
-      launchPools.set(p.id,{...p,observedAt:data.at});
+      launchPools.set(p.id,{...p,observedAt:p.observedAt??data.at});
       if(p.buyers>=3&&p.sellers>=2)fills.delete(p.id);
     }
     updateFeed();

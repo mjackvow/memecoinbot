@@ -24,7 +24,8 @@ async function readPools(paths){
     });
     if(!upstream.ok)throw Error('Market feed unavailable');
     const {data}=await upstream.json();
-    return data.map(parse).filter(p=>address.test(p.id)&&address.test(p.mint)&&Number.isFinite(p.created));
+    const rows=Array.isArray(data)?data:data?[data]:[];
+    return rows.map(parse).filter(p=>address.test(p.id)&&address.test(p.mint)&&Number.isFinite(p.created));
   }));
   const pages=results.filter(r=>r.status==='fulfilled');
   if(!pages.length)throw Error('Market feed unavailable');
@@ -39,8 +40,17 @@ export default async function handler(req,res) {
   if (raw!==undefined && (!ids.length || ids.length>3 || ids.some(id=>!address.test(id)))) return res.status(400).json({error:'Invalid pool addresses'});
   try {
     if(ids.length){
-      res.setHeader('Cache-Control','no-store');
-      return res.json(await readPools(['pools/multi/'+ids.join(',')]));
+      const cached=recent&&Date.now()-recent.at<15000?
+        ids.map(id=>recent.pools.find(pool=>pool.id===id)).filter(Boolean):[];
+      const missing=ids.filter(id=>!cached.some(pool=>pool.id===id));
+      let indexed={pools:[],at:recent?.at};
+      try{
+        if(missing.length)indexed=await readPools([missing.length===1?'pools/'+missing[0]:'pools/multi/'+missing.join(',')]);
+      }catch(e){if(!cached.length)throw e;}
+      const pools=[...cached.map(pool=>({...pool,observedAt:recent.at})),
+        ...indexed.pools.map(pool=>({...pool,observedAt:indexed.at}))];
+      res.setHeader('Cache-Control','public,max-age=0,s-maxage=8');
+      return res.json({pools,at:indexed.at});
     }
     // Share discovery requests between concurrent browser sessions on this instance.
     if(!recent||Date.now()-recent.at>45000){
