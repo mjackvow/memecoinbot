@@ -32,6 +32,7 @@ export function watchLaunches(resolve,onEvents,onStatus){
     let lastMessage=Date.now();
     const watchdog=setInterval(()=>{if(Date.now()-lastMessage>25000)socket.close();},5000);
     const ids=new Set([1,2]);
+    let flowing=false;
     socket.onopen=()=>{
       [pumpProgram,ammProgram].forEach((program,i)=>{
         socket.send(JSON.stringify({jsonrpc:'2.0',id:i+1,method:'logsSubscribe',
@@ -40,13 +41,15 @@ export function watchLaunches(resolve,onEvents,onStatus){
     };
     socket.onmessage=({data})=>{
       lastMessage=Date.now();
-      if(typeof data==='string'&&data.includes('"logsNotification"')&&!launchNotification.test(data))return;
+      if(typeof data==='string'&&data.includes('"logsNotification"')){
+        if(!flowing&&!ids.size){flowing=true;retry=1000;onStatus('Connected');}
+        if(!launchNotification.test(data))return;
+      }
       let msg;
       try{msg=JSON.parse(data);}catch{return;}
       if(ids.has(msg.id)){
         if(msg.error){socket.close();return;}
         ids.delete(msg.id);
-        if(!ids.size){retry=1000;onStatus('Connected');}
       }
       const value=msg.params?.result?.value;
       if(!value||value.err||!value.signature||verifying===value.signature||seen.has(value.signature))return;

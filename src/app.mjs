@@ -29,7 +29,7 @@ const key=a=>'poolscope:mainnet:v1:'+a;
 const load=a=>a?JSON.parse(localStorage.getItem(key(a))||'[]'):[];
 let owner='',wallet=null,generation=0,running=false,busy=false,history=[],balance=null;
 let feed=[],feedAt=0,view='feed',market=null,tape=[],tapeLabel='',marketJob=0;
-let indexedPools=[],streamStatus='Connecting',journalRows=[],journalError='',replayLabel='',lastScan='';
+let indexedPools=[],streamStatus='Connecting',relayStatus='',relayBusy=false,journalRows=[],journalError='',replayLabel='',lastScan='';
 const events=new Map(),launchPools=new Map(),fills=new Map(),marks=new Map();
 let marking=false;
 let protection,nextMark=0;
@@ -178,7 +178,8 @@ function updateFeed(){
   feed=[...pools.values()].map(pool=>({...pool,...launchEvidence(pool,traces)}));
   feedAt=feed.reduce((latest,pool)=>Math.max(latest,pool.observedAt),0);
   $('feedStatus').textContent='Pool feed · '+(feedAt?clock(feedAt):'Waiting')+' · '+feed.length+' pairs · '+
-    feed.filter(p=>Date.now()-p.observedAt<=60000&&eligible(p)).length+' pass screening · On-chain stream '+streamStatus.toLowerCase();
+    feed.filter(p=>Date.now()-p.observedAt<=60000&&eligible(p)).length+' pass screening · On-chain stream '+
+    (streamStatus==='Connected'?'connected':relayStatus||streamStatus.toLowerCase());
 }
 async function onLaunches(incoming){
   for(const e of incoming){
@@ -210,6 +211,18 @@ async function refreshLaunchPools(){
     if(running)void tick();
   }catch{/* The index can take time to publish an on-chain listing. */}
   finally{launchRefresh=false;}
+}
+async function relayLaunches(){
+  if(relayBusy||streamStatus==='Connected'||document.hidden)return;
+  relayBusy=true;
+  try{
+    const data=await api('launches');
+    relayStatus=data.streamed?'sampling via server':'waiting for events';
+    await onLaunches(data.events);
+  }catch{
+    relayStatus='unavailable · using pool index';
+    updateFeed();
+  }finally{relayBusy=false;}
 }
 async function poll(){
   if(feedBusy)return;feedBusy=true;
@@ -568,5 +581,6 @@ new ResizeObserver(()=>radar(feed)).observe($('radar'));
 render();poll();setInterval(poll,30000);setInterval(refreshBalance,15000);
 watchLaunches(signature=>rpc('launch',{signature}),onLaunches,status=>{streamStatus=status;updateFeed();});
 setInterval(refreshLaunchPools,5000);
+setInterval(relayLaunches,9000);
 setInterval(markPositions,15000);
 setInterval(()=>{if(owner&&(running||history.some(r=>r.state==='pending')))tick();},1500);
