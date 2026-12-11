@@ -1,3 +1,5 @@
+import {launchEvents} from '../lib/launch.mjs';
+
 const addr = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const sig = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/;
 const confirmed={commitment:'confirmed'};
@@ -9,6 +11,7 @@ function request(b) {
     case 'simulate': if(typeof b.bytes==='string'&&b.bytes.length<=1644&&Array.isArray(b.keys)&&b.keys.length===2&&b.keys.every(k=>addr.test(k))&&Number.isSafeInteger(b.slot))return ['simulateTransaction',[b.bytes,{...confirmed,encoding:'base64',sigVerify:false,minContextSlot:b.slot,accounts:{encoding:'base64',addresses:b.keys}}]]; break;
     case 'balance': if(addr.test(b.address)) return ['getBalance',[b.address,confirmed]]; break;
     case 'tx': if(sig.test(b.signature)) return ['getTransaction',[b.signature,{...confirmed,encoding:'jsonParsed',maxSupportedTransactionVersion:0}]]; break;
+    case 'launch': if(typeof b.signature==='string'&&sig.test(b.signature)) return ['getTransaction',[b.signature,{...confirmed,encoding:'jsonParsed',maxSupportedTransactionVersion:0}]]; break;
     case 'status': if(sig.test(b.signature)) return ['getSignatureStatuses',[[b.signature],{searchTransactionHistory:true}]]; break;
     case 'valid': if(addr.test(b.hash))return ['isBlockhashValid',[b.hash,{commitment:'finalized'}]]; break;
     case 'submit': if(typeof b.bytes==='string'&& b.bytes.length<=1644 && /^[a-zA-Z0-9+/]+=*$/.test(b.bytes))return ['sendTransaction',[b.bytes,{encoding:'base64',skipPreflight:false,preflightCommitment:'confirmed',maxRetries:3}]]; break;
@@ -30,7 +33,7 @@ export default async function handler(req,res){
            (args[0]==='getSignatureStatuses'&&body.result?.value?.[0]===null)){
           unseen=body.result;continue;
         }
-        return res.json({result:body.result});
+        return res.json({result:req.body?.op==='launch'?launchEvents(body.result):body.result});
       }
       error=String(body.error?.message||error).slice(0,280);
     }catch{}

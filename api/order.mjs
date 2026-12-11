@@ -17,10 +17,10 @@ export default async function handler(req,res){
   if((selectedVenue==='pump-amm'||(!dex&&side==='sell')) && address.test(poolId)){
     try{
       const {poolTransaction}=await import('../lib/pumpswap.cjs');
-      const bytes=await poolTransaction({poolId,owner,mint,side,amount,solUsd});
-      return res.json({bytes,route:'PumpSwap pool',holderCoverage});
+      const {bytes,depth}=await poolTransaction({poolId,owner,mint,side,amount,solUsd,automatic:req.body.automatic===true});
+      return res.json({bytes,route:'PumpSwap pool',holderCoverage,depth});
     }catch(e){
-      if(e.skip)return res.status(422).json({code:'NO_ROUTE',error:e.message});
+      if(e.skip)return res.status(422).json({code:'NO_ROUTE',error:e.message,depth:e.depth});
       console.warn('PumpSwap build:',String(e.message).slice(0,160));
     }
   }

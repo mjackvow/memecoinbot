@@ -5,13 +5,15 @@ const address = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 function parse(row) {
   const a=row.attributes, r=row.relationships;
   const num = v => Number.isFinite(Number(v)) ? Number(v) : 0;
+  const baseSol=r.base_token.data.id===SOL,quoteSol=r.quote_token.data.id===SOL;
   return {
-    id:a.address, name:String(a.name), mint:r.base_token.data.id.replace(/^solana_/, ''),
-    dex:r.dex.data.id, solPair:r.quote_token.data.id===SOL, created:Date.parse(a.pool_created_at),
-    price:num(a.base_token_price_quote_token), liquidity:num(a.reserve_in_usd),solUsd:num(a.quote_token_price_usd),
+    id:a.address, name:String(a.name), mint:(baseSol?r.quote_token.data.id:r.base_token.data.id).replace(/^solana_/, ''),
+    dex:r.dex.data.id, solPair:baseSol!==quoteSol, created:Date.parse(a.pool_created_at),
+    price:num(baseSol?a.quote_token_price_base_token:a.base_token_price_quote_token),
+    liquidity:num(a.reserve_in_usd),solUsd:num(baseSol?a.base_token_price_usd:a.quote_token_price_usd),
     volume5m:num(a.volume_usd?.m5),marketCap:a.market_cap_usd==null?null:num(a.market_cap_usd),
-    buyers:num(a.transactions?.m5?.buyers),sellers:num(a.transactions?.m5?.sellers),
-    change:a.price_change_percentage?.m5 == null ? null : num(a.price_change_percentage.m5)
+    buyers:num(baseSol?a.transactions?.m5?.sellers:a.transactions?.m5?.buyers),sellers:num(baseSol?a.transactions?.m5?.buyers:a.transactions?.m5?.sellers),
+    change:baseSol||a.price_change_percentage?.m5==null?null:num(a.price_change_percentage.m5)
   };
 }
 let recent,refreshing;
@@ -36,7 +38,10 @@ export default async function handler(req,res) {
   const ids=typeof raw==='string'?raw.split(','):[];
   if (raw!==undefined && (!ids.length || ids.length>3 || ids.some(id=>!address.test(id)))) return res.status(400).json({error:'Invalid pool addresses'});
   try {
-    if(ids.length)return res.json(await readPools(['pools/multi/'+ids.join(',')]));
+    if(ids.length){
+      res.setHeader('Cache-Control','no-store');
+      return res.json(await readPools(['pools/multi/'+ids.join(',')]));
+    }
     // Share discovery requests between concurrent browser sessions on this instance.
     if(!recent||Date.now()-recent.at>45000){
       refreshing??=readPools(['new_pools?page=1','new_pools?page=2','new_pools?page=3',

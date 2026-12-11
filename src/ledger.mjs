@@ -13,14 +13,35 @@ export const isWithdrawal=record=>record.side==='return'||record.side==='withdra
 export function receipt(tx,record){
   if(tx.transaction.signatures[0]!==record.sig || tx.transaction.message.accountKeys[0].pubkey!==record.owner)throw Error('Unexpected transaction receipt.');
   if(!tx.meta)throw Error('Transaction details pending.');
-  if(tx.meta.err)return {state:'failed'};
+  const fee=Number.isSafeInteger(tx.meta.fee)?String(tx.meta.fee):null;
+  if(tx.meta.err)return {state:'failed',fee};
   if(isWithdrawal(record))return {state:'confirmed',solDelta:String(BigInt(tx.meta.postBalances[0])-BigInt(tx.meta.preBalances[0])),confirmedAt:Date.now()};
   const forOwner=b=>b.owner===record.owner&&b.mint===record.mint;
   const pre=tx.meta.preTokenBalances.filter(forOwner),post=tx.meta.postTokenBalances.filter(forOwner);
   const sum=rows=>rows.reduce((n,b)=>n+BigInt(b.uiTokenAmount.amount),0n);
   const delta=sum(post)-sum(pre);
   if((record.side==='buy'&&delta<=0n)||(record.side==='sell'&&delta>=0n))throw Error('Token movement requires review on Solscan.');
-  return {state:'confirmed',units:(delta<0n?-delta:delta).toString(),decimals:(post[0]||pre[0]).uiTokenAmount.decimals,solDelta:(BigInt(tx.meta.postBalances[0])-BigInt(tx.meta.preBalances[0])).toString(),confirmedAt:Date.now()};
+  return {state:'confirmed',units:(delta<0n?-delta:delta).toString(),decimals:(post[0]||pre[0]).uiTokenAmount.decimals,solDelta:(BigInt(tx.meta.postBalances[0])-BigInt(tx.meta.preBalances[0])).toString(),fee,confirmedAt:Date.now()};
+}
+
+export function livePerformance(history,held,marks,now){
+  let cash=0n,failedFees=0n,unknownFees=0;
+  for(const row of history){
+    if(isWithdrawal(row))continue;
+    if(row.state==='confirmed'&&row.solDelta!=null)cash+=BigInt(row.solDelta);
+    if(row.state==='failed'){
+      if(row.fee!=null)failedFees+=BigInt(row.fee);
+      else unknownFees++;
+    }
+  }
+  cash-=failedFees;
+  let exitValue=0n,unpriced=0;
+  for(const p of held){
+    const mark=marks.get(p.mint);
+    if(mark?.depth&&now-mark.depth.observedAt<=45000)exitValue+=BigInt(mark.depth.sellNet);
+    else unpriced++;
+  }
+  return {cash,failedFees,unknownFees,exitValue,unpriced};
 }
 export function positions(history){
   const open=new Map();

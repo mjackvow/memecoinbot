@@ -6,13 +6,13 @@ export async function api(path,body){
   const res=await fetch('/api/'+path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(26000),cache:'no-store'});
   const data=await res.json().catch(()=>({error:'Service returned an unreadable response.'}));
   if(res.ok&&data.error)throw Object.assign(Error(data.error),{code:'TEMPORARY'});
-  if(!res.ok)throw Object.assign(Error(data.error||'Service unavailable.'),{code:data.code||(res.status>=500?'TEMPORARY':'REQUEST')});
+  if(!res.ok)throw Object.assign(Error(data.error||'Service unavailable.'),{code:data.code||(res.status>=500?'TEMPORARY':'REQUEST'),depth:data.depth});
   return data;
 }
 export const rpc=async(op,params)=>(await api('wallet',{op,...params})).result;
 export async function prepare(record){
-  const {bytes,route,holderCoverage}=await api('order',{owner:record.owner,mint:record.mint,amount:record.amount,side:record.side,poolId:record.id,dex:record.dex,solUsd:record.solUsd,automatic:record.automatic===true});
-  record.route=route;record.holderCoverage=holderCoverage;
+  const {bytes,route,holderCoverage,depth}=await api('order',{owner:record.owner,mint:record.mint,amount:record.amount,side:record.side,poolId:record.id,dex:record.dex,solUsd:record.solUsd,automatic:record.automatic===true});
+  record.route=route;record.holderCoverage=holderCoverage;record.depth=depth;
   const tx=VersionedTransaction.deserialize(Buffer.from(bytes,'base64'));
   if(tx.message.header.numRequiredSignatures!==1||tx.message.staticAccountKeys[0].toBase58()!==record.owner)throw Error('Unexpected transaction signer.');
   const mint=new PublicKey(record.mint);
@@ -35,6 +35,7 @@ export async function prepare(record){
   }
   const delta=tokenAmount(token)-tokenAmount(oldToken);
   const debit=BigInt(previous.lamports)-BigInt(payer.lamports);
+  record.simulation={tokenDelta:String(delta),solDelta:String(-debit),slot:simulated.context?.slot??null};
   if(record.side==='buy'){
     // Includes 1% slippage, venue fees and capped fees and new account rent (including first-use direct pool accounts).
     if(delta<=0n||debit>BigInt(record.inputUnits)*102n/100n+(record.automatic?6000000n:3000000n))throw Error('Simulated swap exceeds the entry budget or delivers no tokens.');

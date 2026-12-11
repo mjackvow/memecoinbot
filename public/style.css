@@ -14,3 +14,8 @@ td:nth-child(4){white-space:normal;min-width:105px}
 #withdrawStatus:empty{display:none}
 .execution-head .wallet-tools{margin:0}
 #holdHint{margin-top:12px;color:var(--dim);font-size:13px}
+#journalTools {padding: 1rem; border-bottom: 1px solid var(--line)}
+#journalTools p {margin: .65rem 0; color: var(--dim)}
+.launch-ages {display: block; margin-top: .25rem; color: var(--dim)}
+td details pre {max-width: min(32rem,65vw); white-space: pre-wrap; overflow-wrap: anywhere}
+#lpOwners {overflow-wrap: anywhere}

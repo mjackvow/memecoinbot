@@ -11,7 +11,14 @@
 <div class="wallet-tools"><button id="backupWallet">Download encrypted backup</button><button id="returnFunds">Return available SOL to Phantom</button></div></div></section>
 <p id="message" role="status"></p><div class="metrics"><div><small id="balanceLabel">Phantom balance</small><strong id="cash">— <em>SOL</em></strong></div><div><small>Open positions</small><strong id="count">0</strong></div><div><small>Confirmed swaps</small><strong id="pl">0</strong></div></div>
 <section class="monitor"><div class="panel-heading"><div><small class="eyebrow">MARKET MONITOR</small><h2>Pool activity</h2></div><button class="refresh" id="refresh">↻ &nbsp; Refresh</button></div>
-<div class="tabs" aria-label="Activity views"><button data-view="feed" aria-pressed="true">New pairs</button><button data-view="market">Pool trades</button><button data-view="positions">Positions</button><button data-view="ledger">My trades</button></div>
+<div class="tabs" aria-label="Activity views"><button data-view="feed" aria-pressed="true">New pairs</button><button data-view="market">Pool trades</button><button data-view="positions">Positions</button><button data-view="ledger">My trades</button><button data-view="journal">Journal &amp; replay</button></div>
+<section id="journalTools" hidden>
+  <p>Paper trading uses the strategy’s size and holding time with later on-chain quotes. It assumes a time exit and needs no wallet. Replay compares recorded paper entries at different holding times.</p>
+  <div class="wallet-tools"><button id="paperRun">Start paper trading</button><button id="exportJournal">Export journal</button></div>
+  <p id="paperStatus" role="status"></p>
+  <div class="wallet-tools"><label for="replayHold">Replay hold (seconds)</label><input id="replayHold" type="number" min="1" max="300" step="1" value="30"><button id="replay">Run replay</button></div>
+  <p id="replayStatus" role="status"></p>
+</section>
 <p id="results" hidden></p><div class="scroll"><table><thead id="cols"></thead><tbody id="rows"></tbody></table></div><footer><span id="feedStatus" role="status">Loading market feed…</span><span>GeckoTerminal</span></footer></section>
 <div class="footnote">Keep this tab open. Automatic mode signs from its funded trading wallet. Liquidity and network confirmation affect exit timing. Swaps incur venue and network fees. PumpPortal routes also charge a 0.5% fee.</div></main>
 <dialog id="dialog"><div class="dialog-head"><h2>Connect wallet</h2><button id="close" aria-label="Close">×</button></div><p>Connect Phantom to view your mainnet balance and approve live swaps.</p><div id="providers"></div><p id="walletInfo" role="status"></p></dialog>
@@ -21,4 +28,5 @@
 <label for="destination">Destination wallet address</label><input id="destination" type="text" required maxlength="44" autocomplete="off" spellcheck="false">
 <label for="withdrawAmount">Amount (SOL)</label><input id="withdrawAmount" type="text" inputmode="decimal" required autocomplete="off">
 <p id="withdrawStatus" role="status"></p><button id="submitWithdrawal" class="primary" type="submit">Review withdrawal</button></form></dialog>
+<dialog id="depthDialog"><div class="dialog-head"><h2>Exit liquidity</h2><button id="closeDepth" aria-label="Close liquidity check">×</button></div><p id="depthStatus" role="status"></p><ul id="lpOwners"></ul></dialog>
 <script type="module" src="/app.mjs"></script></body></html>

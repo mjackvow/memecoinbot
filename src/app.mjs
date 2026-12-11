@@ -1,8 +1,11 @@
 import {walletControls} from './wallet-controls.mjs';
 import {solTransfer} from './trading-wallet.mjs';
 import {api,rpc,prepare,sign} from './network.mjs';
-import {buyUnits,receipt,positions,decimal,eligible,closedResults,priceExit,isWithdrawal} from './ledger.mjs';
+import {buyUnits,receipt,positions,decimal,eligible,closedResults,priceExit,isWithdrawal,livePerformance} from './ledger.mjs';
 import {radar} from './radar.mjs';
+import {launchEvidence,watchLaunches} from './discovery.mjs';
+import {appendEvents,candidateDecision,prioritizeLaunches,readEvents,replay} from './journal.mjs';
+import {paperTrader} from './paper.mjs';
 const $=id=>document.getElementById(id);
 const clock=t=>new Date(t).toLocaleTimeString();
 const money=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
@@ -26,6 +29,9 @@ const key=a=>'poolscope:mainnet:v1:'+a;
 const load=a=>a?JSON.parse(localStorage.getItem(key(a))||'[]'):[];
 let owner='',wallet=null,generation=0,running=false,busy=false,history=[],balance=null;
 let feed=[],feedAt=0,view='feed',market=null,tape=[],tapeLabel='',marketJob=0;
+let indexedPools=[],streamStatus='Connecting',journalRows=[],journalError='',replayLabel='',lastScan='';
+const events=new Map(),launchPools=new Map(),fills=new Map(),marks=new Map();
+let marking=false;
 let protection,nextMark=0;
 let entryAmount,exitDelay,feedBusy=false;
 const skipped=new Map();
@@ -37,6 +43,23 @@ function defer(message){
 }
 const say=t=>{$('message').textContent=t;};
 const hint=e=>String(e?.message||e).slice(0,280);
+async function record(events){
+  await appendEvents(events.map(event=>({at:Date.now(),...event})));
+  journalError='';
+  if(view==='journal')await refreshJournal();
+}
+function log(event){
+  void record(Array.isArray(event)?event:[event]).catch(e=>{
+    journalError='Journal could not save: '+hint(e);
+    if(view==='journal')render();
+  });
+}
+async function refreshJournal(){
+  try{journalRows=await readEvents(100);}catch(e){journalError=hint(e);}
+  if(view==='journal')render();
+}
+const paper=paperTrader({getFeed:()=>feed,record:event=>record([event]),update:()=>render()});
+const poolQuote=(p,side,units)=>api('liquidity',{poolId:p.id,mint:p.mint,solUsd:p.solUsd,side,units});
 let parentAddress='',releaseRun=null,runId='',maxBuys=0,starting=false,withdrawing=false;
 const controls=walletControls({
   parent:()=>parentAddress,
@@ -52,7 +75,7 @@ function autoVenue(p){return ['pumpswap','pump-swap','pump-fun-amm'].includes(p.
 
 function account(a){
   $('withdrawDialog').close();
-  stop();owner=a;balance=null;skipped.clear();nextMark=0;retryAt=0;retryMs=2000;
+  stop();owner=a;balance=null;skipped.clear();marks.clear();lastScan='';nextMark=0;retryAt=0;retryMs=2000;
   try{history=load(a);}catch{owner='';history=[];say('Cannot read this wallet session. Check browser storage.');}
   render();if(owner){refreshBalance();tick();}
 }
@@ -113,7 +136,7 @@ $('run').onclick=async()=>{
         runId=crypto.randomUUID();
       }finally{starting=false;render();}
     }
-    running=true;generation++;retryAt=0;retryMs=2000;
+    running=true;generation++;lastScan='';retryAt=0;retryMs=2000;
     say(controls.signer?'Automatic trading active. Scanning for a screened PumpSwap pair.':'Scanning for an eligible pair. Phantom will request approval for each swap.');render();tick();
   }catch(e){say(hint(e));}
 };
@@ -124,12 +147,76 @@ async function refreshBalance(){
   try{const {value}=await rpc('balance',{address:a});if(a===owner)balance=value;}
   catch{if(a===owner)balance=null;}render();
 }
+async function markPositions(){
+  if(marking||!owner)return;
+  const a=owner,g=generation,held=positions(history).filter(p=>!p.dex||autoVenue(p));
+  if(!held.length)return;
+  marking=true;
+  try{
+    for(const p of held){
+      let depth,reason;
+      try{depth=await poolQuote(p,'sell',p.units);}
+      catch(e){reason=hint(e);}
+      if(a!==owner||g!==generation)return;
+      const previous=marks.get(p.mint)?.depth;
+      const entryReserve=p.depth?.solReserve??previous?.solReserve;
+      const dropped=depth&&entryReserve&&BigInt(depth.solReserve)*100n<BigInt(entryReserve)*80n;
+      marks.set(p.mint,{depth,reason,dropped});
+      log({kind:'position mark',mode:'live',wallet:a,pool:{id:p.id,mint:p.mint,name:p.name},depth,reason,reserveDrop:Boolean(dropped)});
+    }
+    if(view==='positions'||view==='ledger')render();
+  }finally{marking=false;}
+}
+function updateFeed(){
+  const now=Date.now();
+  const pools=new Map(indexedPools.map(pool=>[pool.id,pool]));
+  for(const [id,pool] of launchPools){
+    if(now-pool.observedAt>60000){launchPools.delete(id);continue;}
+    if((pools.get(id)?.observedAt??0)<pool.observedAt)pools.set(id,pool);
+  }
+  const traces=[...events.values()];
+  feed=[...pools.values()].map(pool=>({...pool,...launchEvidence(pool,traces)}));
+  feedAt=feed.reduce((latest,pool)=>Math.max(latest,pool.observedAt),0);
+  $('feedStatus').textContent='Pool feed · '+(feedAt?clock(feedAt):'Waiting')+' · '+feed.length+' pairs · '+
+    feed.filter(p=>Date.now()-p.observedAt<=60000&&eligible(p)).length+' pass screening · On-chain stream '+streamStatus.toLowerCase();
+}
+async function onLaunches(incoming){
+  for(const e of incoming){
+    events.set(e.type+':'+(e.pool??e.mint),e);
+    if(e.pool&&!fills.has(e.pool)&&!launchPools.has(e.pool))fills.set(e.pool,{until:Date.now()+120000,next:0});
+  }
+  for(const [id,e] of events)if(e.at<Date.now()-1800000)events.delete(id);
+  updateFeed();
+  await refreshLaunchPools();
+}
+let launchRefresh=false;
+async function refreshLaunchPools(){
+  if(launchRefresh)return;
+  const now=Date.now();
+  for(const [id,job] of fills)if(now>job.until)fills.delete(id);
+  const ids=[...fills].filter(([,job])=>now>=job.next).slice(0,3).map(([id])=>id);
+  if(!ids.length)return;
+  launchRefresh=true;
+  for(const id of ids)fills.get(id).next=now+15000;
+  try{
+    const data=await api('pools?ids='+ids.join(','));
+    for(const p of data.pools){
+      if(!ids.includes(p.id))continue;
+      launchPools.set(p.id,{...p,observedAt:data.at});
+      if(p.buyers>=3&&p.sellers>=2)fills.delete(p.id);
+    }
+    updateFeed();
+    render();
+    if(running)void tick();
+  }catch{/* The index can take time to publish an on-chain listing. */}
+  finally{launchRefresh=false;}
+}
 async function poll(){
   if(feedBusy)return;feedBusy=true;
-  try{const data=await api('pools');feed=data.pools;feedAt=data.at;
+  try{const data=await api('pools');indexedPools=data.pools.map(p=>({...p,observedAt:data.at}));
     for(const [mint,reason] of skipped)if(reason.until<=Date.now())skipped.delete(mint);
-    $('feedStatus').textContent='Pool feed · '+clock(feedAt)+' · '+feed.length+' pairs · '+feed.filter(eligible).length+' pass screening';
-  }catch(e){feedAt=0;$('feedStatus').textContent='Feed unavailable · '+hint(e);}
+    updateFeed();
+  }catch(e){updateFeed();$('feedStatus').textContent+=' · Index refresh failed: '+hint(e);}
   finally{feedBusy=false;render();}
   if(view==='market')await marketTrades(market||feed[0]);
 }
@@ -142,8 +229,10 @@ $('refresh').onclick=()=>{poll();refreshBalance();};
 async function reconcile(a,rows,r){
   function finish(result){
     Object.assign(r,result);delete r.signedBytes;save(a,rows);
+    log({kind:'transaction '+r.state,mode:'live',wallet:a,side:r.side,pool:{id:r.id,mint:r.mint,name:r.name},signature:r.sig,solDelta:r.solDelta,fee:r.fee});
     if(a!==owner)return;
     refreshBalance();
+    if(r.side==='buy'&&r.state==='confirmed')void markPositions();
     if(r.state==='failed'){
       if(!r.automatic || isWithdrawal(r)){stop();say('Transaction failed on-chain. Review My trades.');}
       else if(r.side==='buy')say('Buy failed on-chain. Continuing the scan.');
@@ -171,6 +260,7 @@ async function reconcile(a,rows,r){
   const valid=await rpc('valid',{hash:r.hash});if(valid.value)return;
   if((await rpc('status',{signature:r.sig})).value[0])return;
   r.state='expired';delete r.signedBytes;save(a,rows);
+  log({kind:'transaction expired',mode:'live',wallet:a,side:r.side,pool:{id:r.id,mint:r.mint,name:r.name},signature:r.sig});
   if(a===owner){if(!r.automatic)stop();say('Transaction expired without confirmation. '+(running?'Bot is checking the next action.':'Review My trades.'));}
 
 }
@@ -180,14 +270,20 @@ async function trade(a,rows,p,side,manual,checkPrice=false){
   const amount=side==='buy'?entryAmount:decimal(p.units,p.decimals);
   const inputUnits=side==='buy'?buyUnits(amount):BigInt(p.units);
   const record={automatic:Boolean(controls.signer),runId,protection:side==='buy'?protection:p.protection,id:p.id,name:p.name,mint:p.mint,dex:p.dex,solUsd:p.solUsd,owner:a,side,amount,inputUnits:String(inputUnits),delay:side==='buy'?exitDelay:p.delay};
-  if(side==='buy'){const {value}=await rpc('balance',{address:a});
-    const reserve=record.automatic?8000000n:3000000n;
-    if(inputUnits+reserve>BigInt(value))throw Error('Insufficient SOL for this entry plus a '+decimal(reserve,9)+' SOL fee and account reserve.');}
-  if(!active())return;
-  say('Checking '+side+' of '+p.name+'…');
+  const details={mode:'live',wallet:a,runId,side,pool:{id:p.id,mint:p.mint,name:p.name},amount};
   let tx;
-  try{tx=await prepare(record);}
+  try{
+    if(side==='buy'){
+      const {value}=await rpc('balance',{address:a});
+      const reserve=record.automatic?8000000n:3000000n;
+      if(inputUnits+reserve>BigInt(value))throw Error('Insufficient SOL for this entry plus a '+decimal(reserve,9)+' SOL fee and account reserve.');
+    }
+    if(!active())return;
+    say('Checking '+side+' of '+p.name+'…');
+    tx=await prepare(record);
+  }
   catch(e){
+    log({...details,kind:'swap preparation failed',reason:hint(e),depth:e.depth??record.depth,route:record.route,simulation:record.simulation});
     if(!active())return;
     if(['NO_ROUTE','PREFLIGHT','RISK_FLAG'].includes(e.code)){
       if(side==='buy'){
@@ -199,7 +295,13 @@ async function trade(a,rows,p,side,manual,checkPrice=false){
     }
     throw e;
   }
+  log({...details,kind:'swap simulated',route:record.route,depth:record.depth,simulation:record.simulation,holderCoverage:record.holderCoverage});
   if(!active())return;
+  if(side==='buy'&&record.depth&&Date.now()-record.depth.observedAt>20000){
+    log({...details,kind:'entry skipped',reason:'Exit liquidity snapshot was too old by signing time.'});
+    skipped.set(p.mint,{until:Date.now()+15000,reason:'Exit liquidity snapshot expired'});
+    return;
+  }
   if(side==='sell'){
     record.exitReason=manual?'Manual sell':'Time exit';
     if(checkPrice){
@@ -212,12 +314,18 @@ async function trade(a,rows,p,side,manual,checkPrice=false){
     }
   }
   say((controls.signer?'Trading wallet signing '+side:'Approve '+side+' in Phantom')+' · '+amount+(side==='buy'?' SOL':' tokens')+' · '+p.name+(side==='buy'&&record.holderCoverage==='unknown'?' · Holder concentration unknown':''));
-  const signed=await sign(provider,tx);if(!active())return;
+  let signed;
+  try{signed=await sign(provider,tx);}
+  catch(e){log({...details,kind:'signature unavailable',reason:hint(e)});throw e;}
+  if(!active())return;
   Object.assign(record,{sig:signed.sig,hash:signed.hash,signedBytes:signed.bytes,time:Date.now(),state:'pending'});
   // Persist the signature before submitting so an interrupted response cannot trigger a duplicate.
   rows.push(record);save(a,rows);
-  const sig=await rpc('submit',{bytes:signed.bytes});
-  if(sig!==record.sig)throw Error('Checking submission signature against chain status.');
+  log({...details,kind:'transaction signed',signature:signed.sig});
+  try{
+    const sig=await rpc('submit',{bytes:signed.bytes});
+    if(sig!==record.sig)throw Error('Checking submission signature against chain status.');
+  }catch(e){log({...details,kind:'submission uncertain',signature:signed.sig,reason:hint(e)});throw e;}
   if(a===owner){retryMs=2000;say('Submitted '+side+'. Waiting for chain confirmation.');}
 }
 async function tick(manualMint=null){
@@ -239,18 +347,21 @@ async function tick(manualMint=null){
       stop();say('Run complete. Buy limit reached and positions closed.');return;
     }
     if(Date.now()-feedAt>60000){say('Waiting for a fresh market feed. Refreshing pool discovery…');return;}
-    const next=feed.find(p=>eligible(p)&&(!controls.signer||autoVenue(p))&&!(skipped.get(p.mint)?.until>Date.now())&&!rows.some(r=>r.mint===p.mint));
+    const now=Date.now(),automatic=Boolean(controls.signer);
+    const recordedMints=new Set(rows.map(r=>r.mint));
+    const candidates=prioritizeLaunches(feed,now).map(pool=>({pool,reasons:candidateDecision(pool,{automatic,
+      now,prior:recordedMints.has(pool.mint),cooldown:skipped.get(pool.mint)?.until>now?'Route retry cooldown':null})}));
+    const next=candidates.find(({reasons})=>!reasons.length)?.pool;
+    const stamp=candidates.map(({pool,reasons})=>[pool.id,pool.observedAt,...reasons].join(':')).join('|');
+    if(lastScan!==stamp){
+      lastScan=stamp;
+      log({kind:'candidate scan',mode:'live',wallet:a,runId,selected:next?.id??null,candidates});
+    }
     if(next)await trade(a,rows,next,'buy',false);
     else{
-      const supported=feed.filter(p=>!controls.signer||autoVenue(p));
+      const supported=candidates.filter(({pool})=>!automatic||autoVenue(pool));
       const reasons=new Map();
-      for(const p of supported){
-        const reasonsForPool=p.flags?.length?p.flags:
-          !eligible(p)?['Outside launch window']:
-          skipped.get(p.mint)?.until>Date.now()?['Route retry cooldown']:
-          rows.some(r=>r.mint===p.mint)?['Already attempted in this wallet journal']:[];
-        for(const reason of reasonsForPool)reasons.set(reason,(reasons.get(reason)||0)+1);
-      }
+      for(const candidate of supported)for(const reason of candidate.reasons)reasons.set(reason,(reasons.get(reason)||0)+1);
       const summary=[...reasons].sort((a,b)=>b[1]-a[1]).slice(0,3).map(([reason,count])=>reason+' ('+count+')').join(' · ');
       say('Scanning · '+supported.length+' supported pools · '+(summary||'Waiting for eligible market data')+'. Next feed refresh within 30 seconds.');
     }
@@ -266,8 +377,80 @@ function el(tag,t,cls){const n=document.createElement(tag);n.textContent=t;if(cl
 function link(text,url){const a=el('a',text);a.href=url;a.target='_blank';a.rel='noopener noreferrer';return a;}
 function button(t,fn){const b=el('button',t);b.onclick=fn;return b;}
 function sigLink(sig){return link(sig.slice(0,7)+'…','https://solscan.io/tx/'+encodeURIComponent(sig));}
-document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>{view=b.dataset.view;render();if(view==='market')marketTrades(market||feed[0]);});
+function sol(value){
+  const amount=BigInt(value);
+  return (amount<0n?'−':'')+decimal(amount<0n?-amount:amount,9)+' SOL';
+}
+function age(at){
+  if(!Number.isFinite(at))return '—';
+  const seconds=Math.max(0,Math.floor((Date.now()-at)/1000));
+  return seconds<60?seconds+'s':Math.floor(seconds/60)+'m';
+}
+let depthJob=0;
+$('closeDepth').onclick=()=>$('depthDialog').close();
+async function inspectDepth(pool){
+  const job=++depthJob;
+  $('depthStatus').textContent='Reading on-chain reserves…';
+  $('lpOwners').replaceChildren();
+  $('depthDialog').showModal();
+  try{
+    const depth=await api('liquidity',{poolId:pool.id,mint:pool.mint,side:'buy',
+      units:buyUnits($('amount').value.trim()).toString(),solUsd:pool.solUsd,inspectLp:true});
+    if(job!==depthJob)return;
+    $('depthStatus').textContent=pool.name+' · '+sol(depth.solReserve)+' available SOL reserve · Estimated exit '+
+      sol(depth.sellNet)+' · Stressed exit '+sol(depth.stressNet)+(depth.reason?' · '+depth.reason:'')+
+      (depth.lp?.supply==='0'?' · No outstanding tokens for this LP mint.':
+        depth.lp?.owners?.length?' · Largest LP token accounts and reported owners below. Lock status unknown.':
+          ' · LP holder data unavailable.');
+    for(const holder of depth.lp?.owners||[]){
+      const share=BigInt(depth.lp.supply)>0n?Number(BigInt(holder.units)*10000n/BigInt(depth.lp.supply))/100:0;
+      const item=el('li','');
+      const address=holder.owner??holder.account;
+      item.append(link(share+'% · '+address,'https://solscan.io/account/'+address));
+      $('lpOwners').append(item);
+    }
+  }catch(e){if(job===depthJob)$('depthStatus').textContent=hint(e);}
+}
+document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>{
+  view=b.dataset.view;render();
+  if(view==='market')marketTrades(market||feed[0]);
+  if(view==='journal')void refreshJournal();
+});
+$('paperRun').onclick=async()=>{
+  if(paper.running){paper.stop();return;}
+  try{
+    const units=buyUnits($('amount').value.trim()).toString();
+    const hold=Number($('delay').value);
+    if(!validHoldingTime(hold))throw Error('Choose a holding time from 1 to 300 seconds.');
+    await paper.start({units,hold});
+  }catch(e){$('paperStatus').textContent=hint(e);}
+};
+$('replay').onclick=async()=>{
+  try{
+    const hold=Number($('replayHold').value);
+    if(!validHoldingTime(hold))throw Error('Choose a holding time from 1 to 300 seconds.');
+    const events=await readEvents();
+    const baseline=replay(events),comparison=replay(events,hold);
+    const result=r=>r.wins+'/'+r.closed+' wins, '+sol(r.net)+' closed P&L, '+sol(r.drawdown)+' closed drawdown, '+
+      r.open+' unresolved with '+sol(r.openCost)+' entry cost';
+    replayLabel='Original holds · '+result(baseline)+' | '+hold+'s replay · '+result(comparison);
+  }catch(e){replayLabel=hint(e);}
+  render();
+};
+$('exportJournal').onclick=async()=>{
+  try{
+    const url=URL.createObjectURL(new Blob([JSON.stringify({version:1,exportedAt:Date.now(),events:await readEvents()},null,2)],{type:'application/json'}));
+    const file=document.createElement('a');
+    file.href=url;file.download='poolscope-journal.json';file.click();
+    setTimeout(()=>URL.revokeObjectURL(url),3000);
+  }catch(e){journalError=hint(e);render();}
+};
 function render(){
+  $('paperRun').textContent=paper.running?'Pause paper trading':'Start paper trading';
+  $('paperRun').disabled=paper.busy&&!paper.running;
+  $('paperStatus').textContent=paper.status;
+  $('journalTools').hidden=view!=='journal';
+  $('replayStatus').textContent=journalError||replayLabel;
   $('executionTitle').textContent=controls.signer?'Automatic · dedicated trading wallet':'Phantom approvals';
   $('balanceLabel').textContent=controls.signer?'Trading wallet balance':'Phantom balance';
   $('setupAuto').disabled=!parentAddress||running||busy||starting;
@@ -282,13 +465,17 @@ function render(){
   $('run').textContent=running?'Pause bot':controls.signer?'Start automatic trading':'Start live bot';$('botState').textContent=running?(busy?'Working':'Running'):'Idle';
   $('amount').disabled=running;$('delay').disabled=running||starting;for(const id of ['profit','loss','trail'])$(id).disabled=running;
   document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('aria-pressed',String(view===b.dataset.view)));
-  const cols={feed:['Pool','Liquidity','5m change','5m volume','Market cap','Candidate screen','Activity'],market:[market?.name||'Pool','Size (USD)','Time','Transaction'],positions:['Token','Purchased balance','Exit','Action'],ledger:['Token','Side','Status','Wallet SOL change','Reason','Time','Transaction']}[view];
+  const cols={feed:['Pool','Liquidity','5m change','5m volume','Market cap','Candidate screen','Activity'],market:[market?.name||'Pool','Size (USD)','Time','Transaction'],positions:['Token','Purchased balance','Exit','Estimated exit','Action'],ledger:['Token','Side','Status','Wallet SOL change','Reason','Time','Transaction'],journal:['Time','Mode','Decision or outcome','Details']}[view];
   const head=el('tr','');head.append(...cols.map(c=>el('th',c)));$('cols').replaceChildren(head);
   const body=$('rows');body.replaceChildren();
   $('results').hidden=view!=='ledger';
   if(view==='ledger'){
     const {wins,closed,net}=closedResults(history);
-    $('results').textContent=closed?wins+' of '+closed+' closed trades gained SOL · Net wallet change '+(net<0n?'−':'+')+decimal(net<0n?-net:net,9)+' SOL (includes account rent and confirmed swap fees).':'Closed-trade results appear after a confirmed buy and full sell.';
+    const performance=livePerformance(history,held,marks,Date.now());
+    $('results').textContent=wins+' of '+closed+' closed trades gained SOL · '+sol(net)+' closed trade P&L · '+
+      sol(performance.cash)+' total trading cash flow including rent and known failed fees · '+
+      sol(performance.exitValue)+' estimated open exit value'+(performance.unpriced?' · '+performance.unpriced+' positions unpriced':'')+
+      (performance.unknownFees?' · '+performance.unknownFees+' failed fees unknown':'');
   }
   function row(...values){const tr=el('tr','');for(const v of values){const td=el('td','');td.append(v);tr.append(td);}body.append(tr);}
   function poolName(p){return link(p.name,'https://www.geckoterminal.com/solana/pools/'+encodeURIComponent(p.id));}
@@ -297,13 +484,30 @@ function render(){
     const skip=skipped.get(p.mint);
     const marketRank=eligible(p)&&(!controls.signer||autoVenue(p))?++rank:null;
     const reason=skip?.until>Date.now()?skip.reason:p.flags?.join(' · ')||(controls.signer&&!autoVenue(p)?'Phantom route only':'')||(marketRank?'Rank '+marketRank+' · '+p.buyers+' buyers / '+p.sellers+' sellers':'Outside launch window');
-    row(poolName(p),money.format(p.liquidity),p.change===null?'—':p.change.toFixed(1)+'%',money.format(p.volume5m||0),p.marketCap==null?'Unverified':money.format(p.marketCap),reason,button('Trades',()=>{view='market';marketTrades(p);}));
+    const name=el('div','');
+    name.append(poolName(p),el('small','Token '+age(p.tokenLaunchedAt)+' · Pool '+age(p.poolCreatedAt)+' · Migration '+age(p.migratedAt),'launch-ages'));
+    const actions=el('div','');
+    actions.append(button('Trades',()=>{view='market';marketTrades(p);}));
+    if(autoVenue(p)&&p.solPair)actions.append(' ',button('Liquidity',()=>inspectDepth(p)));
+    row(name,money.format(p.liquidity),p.change===null?'—':p.change.toFixed(1)+'%',money.format(p.volume5m||0),p.marketCap==null?'Unverified':money.format(p.marketCap),reason,actions);
   }
   if(view==='market')for(const t of tape)row(t.side,money.format(t.usd),clock(t.time),sigLink(t.sig));
   if(view==='positions')for(const p of held){const b=button('Sell now',()=>tick(p.mint));b.disabled=busy||history.some(t=>t.state==='pending');
-    row(poolName(p),decimal(p.units,p.decimals),running?Math.max(0,Math.ceil((p.confirmedAt+p.delay*1000-Date.now())/1000))+'s':'Paused',b);}
+    const mark=marks.get(p.mint),fresh=mark?.depth&&Date.now()-mark.depth.observedAt<=45000;
+    const depth=fresh?sol(mark.depth.sellNet)+' · stress '+sol(mark.depth.stressNet)+(mark.dropped?' · SOL reserve down >20%':''):'Unavailable';
+    row(poolName(p),decimal(p.units,p.decimals),running?Math.max(0,Math.ceil((p.confirmedAt+p.delay*1000-Date.now())/1000))+'s':'Paused',depth,b);}
   if(view==='ledger')for(const t of [...history].reverse())row(t.side==='return'?'SOL to Phantom':t.side==='withdraw'?'SOL to '+t.destination.slice(0,4)+'…'+t.destination.slice(-4):poolName(t),t.side,t.state,t.solDelta==null?'—':(BigInt(t.solDelta)<0n?'−':'+')+decimal(BigInt(t.solDelta)<0n?-BigInt(t.solDelta):t.solDelta,9),t.exitReason||(isWithdrawal(t)?'Withdrawal':'Entry'),clock(t.time),sigLink(t.sig));
-  if(!body.children.length){const td=el('td',view==='market'?tapeLabel||'Select a pool to see recent trades.':view==='feed'?'Waiting for market data.':!owner?'Connect Phantom to see your trading session.':view==='ledger'?'No transactions submitted from this browser.':'No open bot positions.','empty');td.colSpan=cols.length;const tr=el('tr','');tr.append(td);body.append(tr);}
+  if(view==='journal')for(const e of [...journalRows].reverse()){
+    const label=e.candidates?e.candidates.length+' evaluated'+(e.selected?' · Selected '+e.candidates.find(c=>c.pool.id===e.selected)?.pool.name:''):
+      [e.pool?.name,e.reason,e.depth?.sellNet&&'Exit estimate '+sol(e.depth.sellNet),e.solDelta!=null&&sol(e.solDelta)].filter(Boolean).join(' · ');
+    const detail=el('details','');
+    const summary=el('summary',label||'View recorded data');
+    const entries=e.candidates?e.candidates.map(({pool,reasons})=>pool.name+' · '+(reasons.join(' · ')||'Eligible')).join('\n'):
+      JSON.stringify(e,null,2);
+    detail.append(summary,el('pre',entries));
+    row(clock(e.at),e.mode,e.kind,detail);
+  }
+  if(!body.children.length){const td=el('td',view==='journal'?'No observations recorded in this browser.':view==='market'?tapeLabel||'Select a pool to see recent trades.':view==='feed'?'Waiting for market data.':!owner?'Connect Phantom to see your trading session.':view==='ledger'?'No transactions submitted from this browser.':'No open bot positions.','empty');td.colSpan=cols.length;const tr=el('tr','');tr.append(td);body.append(tr);}
   radar(feed);
 }
 async function withdraw(destination,requestedAmount){
@@ -362,4 +566,7 @@ $('withdrawForm').onsubmit=async event=>{
 };
 new ResizeObserver(()=>radar(feed)).observe($('radar'));
 render();poll();setInterval(poll,30000);setInterval(refreshBalance,15000);
+watchLaunches(signature=>rpc('launch',{signature}),onLaunches,status=>{streamStatus=status;updateFeed();});
+setInterval(refreshLaunchPools,5000);
+setInterval(markPositions,15000);
 setInterval(()=>{if(owner&&(running||history.some(r=>r.state==='pending')))tick();},1500);
