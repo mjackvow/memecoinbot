@@ -2,21 +2,28 @@ import {PublicKey,VersionedTransaction} from '@solana/web3.js';
 import {validateAutoSwap} from './auto-policy.mjs';
 import bs58 from 'bs58';
 import {Buffer} from 'buffer';
+import {alignApiTimes} from './api-clock.mjs';
 export async function api(path,body){
-  const res=await fetch('/api/'+path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(26000),cache:'no-store'});
-  const data=await res.json().catch(()=>({error:'Service returned an unreadable response.'}));
+  const timeout=path==='pools'||path.startsWith('pools?')?12000:26000;
+  const res=await fetch('/api/'+path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(timeout),cache:'no-store'});
+  const clockPath=path==='wallet'&&body?.op==='launch'?'wallet/launch':path;
+  const data=alignApiTimes(clockPath,await res.json().catch(()=>({error:'Service returned an unreadable response.'})),res.headers,Date.now());
   if(res.ok&&data.error)throw Object.assign(Error(data.error),{code:'TEMPORARY'});
   if(!res.ok)throw Object.assign(Error(data.error||'Service unavailable.'),{code:data.code||(res.status>=500?'TEMPORARY':'REQUEST'),depth:data.depth});
   return data;
 }
 export const rpc=async(op,params)=>(await api('wallet',{op,...params})).result;
 export async function prepare(record){
-  const {bytes,route,holderCoverage,depth}=await api('order',{owner:record.owner,mint:record.mint,amount:record.amount,side:record.side,poolId:record.id,dex:record.dex,solUsd:record.solUsd,automatic:record.automatic===true});
+  const [{bytes,route,holderCoverage,depth},mintAccounts]=await Promise.all([
+    api('order',{owner:record.owner,mint:record.mint,amount:record.amount,side:record.side,poolId:record.id,
+      dex:record.dex,solUsd:record.solUsd,automatic:record.automatic===true}),
+    rpc('accounts',{keys:[record.mint]})
+  ]);
   record.route=route;record.holderCoverage=holderCoverage;record.depth=depth;
   const tx=VersionedTransaction.deserialize(Buffer.from(bytes,'base64'));
   if(tx.message.header.numRequiredSignatures!==1||tx.message.staticAccountKeys[0].toBase58()!==record.owner)throw Error('Unexpected transaction signer.');
   const mint=new PublicKey(record.mint);
-  const info=(await rpc('accounts',{keys:[record.mint]})).value[0];
+  const info=mintAccounts.value[0];
   if(!info||!['TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA','TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'].includes(info.owner))throw Error('Token mint unavailable.');
   if(record.automatic)validateAutoSwap(tx,record,info.owner);
   const ata=PublicKey.findProgramAddressSync([new PublicKey(record.owner).toBuffer(),new PublicKey(info.owner).toBuffer(),mint.toBuffer()],new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL'))[0].toBase58();

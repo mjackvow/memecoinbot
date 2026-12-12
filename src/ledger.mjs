@@ -1,3 +1,5 @@
+import {inEntryWindow} from '../lib/market.mjs';
+
 export function decimal(units,places){
   const s=BigInt(units).toString().padStart(places+1,'0');
   return places ? (s.slice(0,-places)+'.'+s.slice(-places)).replace(/0+$/,'').replace(/\.$/,'') : s;
@@ -52,7 +54,7 @@ export function positions(history){
   }
   return [...open.values()];
 }
-export const eligible=p=>Array.isArray(p.flags)&&!p.flags.length&&Date.now()>=p.created&&Date.now()-p.created<=900000;
+export const eligible=p=>Array.isArray(p.flags)&&!p.flags.length&&inEntryWindow(p,Date.now());
 
 export function closedResults(history){
   const cycles=new Map();

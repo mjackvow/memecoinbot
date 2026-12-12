@@ -6,6 +6,7 @@ import {radar} from './radar.mjs';
 import {launchEvidence,watchLaunches} from './discovery.mjs';
 import {appendEvents,candidateDecision,prioritizeLaunches,readEvents,replay} from './journal.mjs';
 import {paperTrader} from './paper.mjs';
+import {freshMarket,isPumpSwap,launchWindow,activePoolWindow} from '../lib/market.mjs';
 const $=id=>document.getElementById(id);
 const clock=t=>new Date(t).toLocaleTimeString();
 const money=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
@@ -33,7 +34,9 @@ let indexedPools=[],streamStatus='Connecting',relayStatus='',relayBusy=false,jou
 const events=new Map(),launchPools=new Map(),fills=new Map(),marks=new Map();
 let marking=false;
 let protection,nextMark=0;
-let entryAmount,exitDelay,feedBusy=false;
+let entryAmount,exitDelay,feedBusy=false,nextFeedPoll=0,feedError='',feedPartial=false;
+const activeFeedInterval=12000;
+const retryFeedInterval=4000;
 const skipped=new Map();
 let retryAt=0,retryMs=2000;
 function defer(message){
@@ -71,7 +74,10 @@ const controls=walletControls({
 });
 function stop(){running=false;generation++;releaseRun?.();releaseRun=null;render();}
 function setParent(addr){controls.reset();parentAddress=addr;account(addr);}
-function autoVenue(p){return ['pumpswap','pump-swap','pump-fun-amm'].includes(p.dex);}
+function autoVenue(p){return isPumpSwap(p.dex);}
+function hasFreshMarket(automatic,now=Date.now()){
+  return feed.some(p=>(!automatic||autoVenue(p))&&freshMarket(p,now));
+}
 
 function account(a){
   $('withdrawDialog').close();
@@ -116,6 +122,8 @@ $('run').onclick=async()=>{
     }
     if(!navigator.locks)throw Error('Use a browser supporting wallet-session locks.');
     const a=owner,g=generation;
+    void poll();
+    if(!hasFreshMarket(Boolean(controls.signer)))void relayLaunches();
     if(controls.signer){
       maxBuys=Number($('entryLimit').value);
       if(!Number.isInteger(maxBuys)||maxBuys<1||maxBuys>100)throw Error('Choose 1–100 buy attempts for this run.');
@@ -178,8 +186,9 @@ function updateFeed(){
   feed=[...pools.values()].map(pool=>({...pool,...launchEvidence(pool,traces)}));
   feedAt=feed.reduce((latest,pool)=>Math.max(latest,pool.observedAt),0);
   $('feedStatus').textContent='Pool feed · '+(feedAt?clock(feedAt):'Waiting')+' · '+feed.length+' pairs · '+
-    feed.filter(p=>Date.now()-p.observedAt<=60000&&eligible(p)).length+' pass screening · On-chain stream '+
-    (streamStatus==='Connected'?'connected':relayStatus||streamStatus.toLowerCase());
+    feed.filter(p=>freshMarket(p,now)&&eligible(p)&&(!controls.signer||autoVenue(p))).length+' pass screening · On-chain stream '+
+    (streamStatus==='Connected'?'connected':relayStatus||streamStatus.toLowerCase())+
+    (feedError?' · Index refresh failed: '+feedError:feedPartial?' · Partial index results':'');
 }
 async function onLaunches(incoming){
   for(const e of incoming){
@@ -204,7 +213,7 @@ async function refreshLaunchPools(){
     for(const p of data.pools){
       if(!ids.includes(p.id))continue;
       launchPools.set(p.id,{...p,observedAt:p.observedAt??data.at});
-      if(p.buyers>=3&&p.sellers>=2)fills.delete(p.id);
+      if(freshMarket(launchPools.get(p.id),Date.now())&&!p.flags.length)fills.delete(p.id);
     }
     updateFeed();
     render();
@@ -213,7 +222,7 @@ async function refreshLaunchPools(){
   finally{launchRefresh=false;}
 }
 async function relayLaunches(){
-  if(relayBusy||streamStatus==='Connected'||document.hidden)return;
+  if(relayBusy||streamStatus==='Connected'||(document.hidden&&!running&&!starting&&!paper.running))return;
   relayBusy=true;
   try{
     const data=await api('launches');
@@ -226,13 +235,29 @@ async function relayLaunches(){
 }
 async function poll(){
   if(feedBusy)return;feedBusy=true;
-  try{const data=await api('pools');indexedPools=data.pools.map(p=>({...p,observedAt:data.at}));
+  try{
+    const data=await api('pools');
+    indexedPools=data.pools;
+    feedError='';
+    feedPartial=data.partial===true;
     for(const [mint,reason] of skipped)if(reason.until<=Date.now())skipped.delete(mint);
+  }catch(e){feedError=hint(e);}
+  finally{
+    feedBusy=false;
     updateFeed();
-  }catch(e){updateFeed();$('feedStatus').textContent+=' · Index refresh failed: '+hint(e);}
-  finally{feedBusy=false;render();}
+    const active=starting||running||paper.running;
+    const automatic=paper.running||Boolean(controls.signer);
+    nextFeedPoll=Date.now()+(active?(feedError||!hasFreshMarket(automatic)?retryFeedInterval:activeFeedInterval):30000);
+    render();
+  }
+  if(running)void tick();
   if(view==='market')await marketTrades(market||feed[0]);
 }
+function refreshWhenDue(){
+  if(Date.now()>=nextFeedPoll)void poll();
+}
+window.addEventListener('online',()=>{void poll();});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshWhenDue();});
 async function marketTrades(p){
   if(!p)return;const job=++marketJob;market=p;tape=[];tapeLabel='Loading trades for '+p.name+'…';render();
   try{const data=await api('trades?pool='+encodeURIComponent(p.id));if(job!==marketJob)return;tape=data.trades;tapeLabel='No recent trades for '+p.name+'.';}
@@ -286,21 +311,24 @@ async function trade(a,rows,p,side,manual,checkPrice=false){
   const details={mode:'live',wallet:a,runId,side,pool:{id:p.id,mint:p.mint,name:p.name},amount};
   let tx;
   try{
-    if(side==='buy'){
-      const {value}=await rpc('balance',{address:a});
-      const reserve=record.automatic?8000000n:3000000n;
-      if(inputUnits+reserve>BigInt(value))throw Error('Insufficient SOL for this entry plus a '+decimal(reserve,9)+' SOL fee and account reserve.');
-    }
     if(!active())return;
     say('Checking '+side+' of '+p.name+'…');
-    tx=await prepare(record);
+    if(side==='buy'){
+      const reserve=record.automatic?8000000n:3000000n;
+      const checkBalance=async()=>{
+        const {value}=await rpc('balance',{address:a});
+        if(inputUnits+reserve>BigInt(value))throw Error('Insufficient SOL for this entry plus a '+decimal(reserve,9)+' SOL fee and account reserve.');
+      };
+      [tx]=await Promise.all([prepare(record),checkBalance()]);
+    }else tx=await prepare(record);
   }
   catch(e){
     log({...details,kind:'swap preparation failed',reason:hint(e),depth:e.depth??record.depth,route:record.route,simulation:record.simulation});
     if(!active())return;
     if(['NO_ROUTE','PREFLIGHT','RISK_FLAG'].includes(e.code)){
       if(side==='buy'){
-        skipped.set(p.mint,{until:e.code==='RISK_FLAG'?p.created+900000:Date.now()+120000,reason:hint(e)});
+        const blockUntil=e.code==='RISK_FLAG'?p.created+(autoVenue(p)?activePoolWindow:launchWindow):Date.now()+120000;
+        skipped.set(p.mint,{until:blockUntil,reason:hint(e)});
         say('Skipped '+p.name+' · '+hint(e)+' Scanning other pairs.');
       }else if(running)defer('Exit pending for '+p.name+' · '+hint(e));
       else say('Exit unavailable for '+p.name+' · '+hint(e)+' Position remains open.');
@@ -359,8 +387,13 @@ async function tick(manualMint=null){
     if(controls.signer&&rows.filter(r=>r.side==='buy'&&r.runId===runId).length>=maxBuys){
       stop();say('Run complete. Buy limit reached and positions closed.');return;
     }
-    if(Date.now()-feedAt>60000){say('Waiting for a fresh market feed. Refreshing pool discovery…');return;}
     const now=Date.now(),automatic=Boolean(controls.signer);
+    if(!hasFreshMarket(automatic,now)){
+      refreshWhenDue();
+      say(feedError?'Market feed unavailable. Retrying shortly · '+feedError:
+        feedBusy?'Refreshing market data…':'No fresh '+(automatic?'PumpSwap ':'')+'pools yet. Retrying shortly.');
+      return;
+    }
     const recordedMints=new Set(rows.map(r=>r.mint));
     const candidates=prioritizeLaunches(feed,now).map(pool=>({pool,reasons:candidateDecision(pool,{automatic,
       now,prior:recordedMints.has(pool.mint),cooldown:skipped.get(pool.mint)?.until>now?'Route retry cooldown':null})}));
@@ -376,7 +409,7 @@ async function tick(manualMint=null){
       const reasons=new Map();
       for(const candidate of supported)for(const reason of candidate.reasons)reasons.set(reason,(reasons.get(reason)||0)+1);
       const summary=[...reasons].sort((a,b)=>b[1]-a[1]).slice(0,3).map(([reason,count])=>reason+' ('+count+')').join(' · ');
-      say('Scanning · '+supported.length+' supported pools · '+(summary||'Waiting for eligible market data')+'. Next feed refresh within 30 seconds.');
+      say('No eligible entry · '+supported.length+' supported pools'+(summary?' · '+summary:'')+'. Scanning again as market data updates.');
     }
   });}
   catch(e){if(a===owner&&generation===g){
@@ -435,6 +468,7 @@ $('paperRun').onclick=async()=>{
     const units=buyUnits($('amount').value.trim()).toString();
     const hold=Number($('delay').value);
     if(!validHoldingTime(hold))throw Error('Choose a holding time from 1 to 300 seconds.');
+    void poll();
     await paper.start({units,hold});
   }catch(e){$('paperStatus').textContent=hint(e);}
 };
@@ -495,8 +529,10 @@ function render(){
   let rank=0;
   if(view==='feed')for(const p of feed){
     const skip=skipped.get(p.mint);
-    const marketRank=eligible(p)&&(!controls.signer||autoVenue(p))?++rank:null;
-    const reason=skip?.until>Date.now()?skip.reason:p.flags?.join(' · ')||(controls.signer&&!autoVenue(p)?'Phantom route only':'')||(marketRank?'Rank '+marketRank+' · '+p.buyers+' buyers / '+p.sellers+' sellers':'Outside launch window');
+    const fresh=freshMarket(p,Date.now());
+    const marketRank=fresh&&eligible(p)&&(!controls.signer||autoVenue(p))?++rank:null;
+    const reason=!fresh?'Stale market data':skip?.until>Date.now()?skip.reason:p.flags?.join(' · ')||
+      (controls.signer&&!autoVenue(p)?'Phantom route only':'')||(marketRank?'Rank '+marketRank+' · '+p.buyers+' buyers / '+p.sellers+' sellers':'Outside entry window');
     const name=el('div','');
     name.append(poolName(p),el('small','Token '+age(p.tokenLaunchedAt)+' · Pool '+age(p.poolCreatedAt)+' · Migration '+age(p.migratedAt),'launch-ages'));
     const actions=el('div','');
@@ -578,7 +614,7 @@ $('withdrawForm').onsubmit=async event=>{
   finally{submit.disabled=false;}
 };
 new ResizeObserver(()=>radar(feed)).observe($('radar'));
-render();poll();setInterval(poll,30000);setInterval(refreshBalance,15000);
+render();poll();setInterval(refreshWhenDue,1500);setInterval(refreshBalance,15000);
 watchLaunches(signature=>rpc('launch',{signature}),onLaunches,status=>{streamStatus=status;updateFeed();});
 setInterval(refreshLaunchPools,5000);
 setInterval(relayLaunches,9000);

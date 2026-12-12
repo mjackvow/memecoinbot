@@ -1,3 +1,5 @@
+import {freshMarket,inEntryWindow,isPumpSwap,launchWindow} from '../lib/market.mjs';
+
 let database;
 function open(){
   database??=new Promise((resolve,reject)=>{
@@ -36,21 +38,22 @@ export async function readEvents(limit=Infinity){
 }
 
 export function candidateDecision(pool,{automatic,prior,cooldown,now}){
-  const reasons=[...pool.flags];
-  if(automatic&&!['pumpswap','pump-swap','pump-fun-amm'].includes(pool.dex))reasons.push('Automatic route unavailable');
-  if(pool.created>now||now-pool.created>900000){
-    if(!reasons.includes('Outside launch window'))reasons.push('Outside launch window');
+  const reasons=Array.isArray(pool.flags)?[...pool.flags]:['Market screening unavailable'];
+  if(automatic&&!isPumpSwap(pool.dex))reasons.push('Automatic route unavailable');
+  if(!inEntryWindow(pool,now)){
+    if(!reasons.includes('Outside entry window'))reasons.push('Outside entry window');
   }
-  if(now-pool.observedAt>60000)reasons.push('Stale market data');
+  if(!freshMarket(pool,now))reasons.push('Stale market data');
   if(cooldown)reasons.push(cooldown);
   if(prior)reasons.push('Already attempted in this wallet journal');
   return reasons;
 }
 
 export function prioritizeLaunches(pools,now){
-  const recent=at=>Number.isFinite(at)&&now>=at&&now-at<=900000;
-  const tier=p=>recent(p.tokenLaunchedAt)?2:recent(p.migratedAt)?1:0;
-  return [...pools].sort((a,b)=>tier(b)-tier(a)||(b.migratedAt??b.poolCreatedAt)-(a.migratedAt??a.poolCreatedAt));
+  const recent=at=>Number.isFinite(at)&&now-at>=-2000&&now-at<=launchWindow;
+  const tier=p=>recent(p.tokenLaunchedAt)?3:recent(p.migratedAt)?2:recent(p.poolCreatedAt??p.created)?1:0;
+  return [...pools].sort((a,b)=>tier(b)-tier(a)||
+    (b.migratedAt??b.poolCreatedAt??b.created)-(a.migratedAt??a.poolCreatedAt??a.created));
 }
 
 // Replay the same simulated entries using later recorded sell quotes. Missing

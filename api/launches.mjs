@@ -71,6 +71,6 @@ export default async function handler(req,res){
       await refreshing;
     }
     res.setHeader('Cache-Control','public, max-age=0, s-maxage=4');
-    return res.json(snapshot);
+    return res.json({...snapshot,servedAt:Date.now()});
   }catch{return res.status(503).json({error:'On-chain launch relay unavailable.'});}
 }
